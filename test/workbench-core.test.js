@@ -1,6 +1,29 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const C = require('../public/workbench-core');
+test('line comments toggle the current line while preserving indentation and caret',()=>{
+  const sql='SELECT 1;\n  SELECT 2;\nSELECT 3;',caret=sql.indexOf('2');
+  const edit=C.toggleLineComments(sql,caret,caret);
+  assert.equal(edit.text,'  -- SELECT 2;');assert.equal(edit.start,sql.indexOf('  SELECT'));assert.equal(edit.selectionStart,caret+3);assert.equal(edit.selectionEnd,caret+3);
+  const commented=sql.slice(0,edit.start)+edit.text+sql.slice(edit.end),undo=C.toggleLineComments(commented,edit.selectionStart,edit.selectionEnd);
+  assert.equal(commented.slice(0,undo.start)+undo.text+commented.slice(undo.end),sql);assert.equal(undo.selectionStart,caret);
+});
+test('line comment selection excludes an untouched next line and round-trips mixed line endings',()=>{
+  for(const newline of ['\n','\r\n','\r']){
+    const sql='  SELECT 1;'+newline+'\tSELECT 2;'+newline+'SELECT 3;',end=sql.indexOf('SELECT 3;');
+    const edit=C.toggleLineComments(sql,2,end),changed=sql.slice(0,edit.start)+edit.text+sql.slice(edit.end);
+    assert.equal(changed,'  -- SELECT 1;'+newline+'\t-- SELECT 2;'+newline+'SELECT 3;');
+    assert.equal(edit.selectionStart,5);assert.equal(edit.selectionEnd,end+6);
+    const undo=C.toggleLineComments(changed,edit.selectionStart,edit.selectionEnd);assert.equal(changed.slice(0,undo.start)+undo.text+changed.slice(undo.end),sql);
+  }
+});
+test('mixed line comments become all commented, blank lines stay unchanged and existing markers remove once',()=>{
+  const sql='-- SELECT 1;\n  \n  SELECT 2;',edit=C.toggleLineComments(sql,0,sql.length);
+  assert.equal(edit.text,'-- -- SELECT 1;\n  \n  -- SELECT 2;');
+  const undo=C.toggleLineComments('--one\n\t-- two\n--  three',0,26);assert.equal(undo.text,'one\n\ttwo\n three');
+  const empty=C.toggleLineComments('',0,0);assert.equal(empty.text,'-- ');assert.equal(empty.selectionStart,3);
+  assert.equal(C.toggleLineComments('  \n\t',0,4),null);
+});
 test('MySQL variable dollar signs cannot conceal statement boundaries or mutations',()=>{
   const sql='SELECT @$$; DELETE FROM fixture; SELECT @$$;';
   assert.equal(C.executionPlan(sql,0,sql.length,'mysql').length,3);

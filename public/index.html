@@ -84,9 +84,9 @@
         </div>
         <div id="editor-body" class="editor-body">
           <div id="line-numbers" class="line-numbers" aria-hidden="true">1</div>
-          <div class="code-surface"><pre id="sql-highlight" class="sql-highlight" aria-hidden="true"></pre><textarea id="sql-editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" maxlength="20000" aria-label="SQL query editor" aria-describedby="editor-help"></textarea></div>
+          <div class="code-surface"><pre id="sql-highlight" class="sql-highlight" aria-hidden="true"></pre><textarea id="sql-editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" maxlength="20000" aria-label="SQL query editor" aria-describedby="editor-help" title="Toggle line comments: Ctrl/Cmd+/"></textarea></div>
         </div>
-        <p id="editor-help" class="sr-only">Ctrl or Command Enter executes the selected SQL or the statement at the caret. Tab indents; Escape moves focus to the Format button so Tab can navigate other controls. Ctrl Space offers SQL and loaded object suggestions.</p>
+        <p id="editor-help" class="sr-only">Ctrl or Command Enter executes the selected SQL or the statement at the caret. Ctrl or Command slash toggles SQL line comments on the current line or selected lines without executing. Tab indents; Escape moves focus to the Format button so Tab can navigate other controls. Ctrl Space offers SQL and loaded object suggestions.</p>
         <div id="completion-panel" class="completion-panel" hidden><label for="completion-select">SQL suggestions</label><select id="completion-select" size="5" aria-label="SQL suggestions"></select><div class="completion-actions"><span>Enter to insert · Esc to close</span><button id="close-completion" class="text-button" type="button">Close</button></div></div>
         <footer class="editor-status"><span><span id="editor-dialect">SQL</span> <span class="subtle-separator">/</span> <span id="editor-size">0 characters</span></span><span id="caret-position">Ln 1, Col 1</span></footer>
       </section>

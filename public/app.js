@@ -867,7 +867,8 @@ async function exportResult(format) {
 
 function replaceEditor(start,end,text,selectionStart=start+text.length,selectionEnd=selectionStart) {
   if(editor.value.length-(end-start)+text.length>20000){setToast('Edit exceeds the 20,000-character SQL limit. Shorten the console or use a new one.');return false;}
-  editor.setRangeText(text,start,end,'end');editor.setSelectionRange(selectionStart,selectionEnd);editor.dispatchEvent(new Event('input'));editor.focus();return true;
+  const direction=editor.selectionDirection;
+  editor.setRangeText(text,start,end,'end');editor.setSelectionRange(selectionStart,selectionEnd,direction);editor.dispatchEvent(new Event('input'));editor.focus();return true;
 }
 function indentEditor(outdent) {
   const start=editor.selectionStart,end=editor.selectionEnd;
@@ -917,7 +918,11 @@ editor.addEventListener('input',()=>{active().sql=editor.value;updateEditor();re
 editor.addEventListener('scroll',syncScroll);
 for(const name of ['click','keyup','select'])editor.addEventListener(name,updateCaret);
 editor.addEventListener('keydown',event=>{
-  if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runQuery();}
+  if((event.ctrlKey||event.metaKey)&&event.key==='/'&&!event.altKey&&!event.shiftKey&&!event.isComposing){
+    event.preventDefault();const edit=C.toggleLineComments(editor.value,editor.selectionStart,editor.selectionEnd);
+    if(edit)replaceEditor(edit.start,edit.end,edit.text,edit.selectionStart,edit.selectionEnd);
+  }
+  else if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runQuery();}
   else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();savedConsoles.save();}
   else if((event.ctrlKey||event.metaKey)&&event.code==='Space'){event.preventDefault();showCompletion();}
   else if(event.key==='Escape'){event.preventDefault();$('#format-query').focus();setToast('Editor focus released. Use Tab to navigate controls.');}

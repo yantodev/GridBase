@@ -47,6 +47,32 @@
     const current=ranges.find(r=>start>=r.start && start<r.end) || ranges.find(r=>r.start>=start) || ranges.at(-1);
     return current?sql.slice(current.start,current.end).trim():'';
   }
+  function toggleLineComments(sql,start=0,end=start) {
+    start=Math.max(0,Math.min(sql.length,start));end=Math.max(start,Math.min(sql.length,end));
+    const lines=[];let offset=0;
+    for(const match of sql.matchAll(/\r\n|\r|\n/g)){lines.push({start:offset,end:match.index,next:match.index+match[0].length});offset=match.index+match[0].length;}
+    lines.push({start:offset,end:sql.length,next:sql.length});
+    const lineAt=position=>lines.findIndex((line,index)=>position<line.next||index===lines.length-1);
+    const selected=lines.slice(lineAt(start),lineAt(end>start?end-1:end)+1);
+    const nonblank=selected.filter(line=>/\S/.test(sql.slice(line.start,line.end)));
+    if(!nonblank.length&&start!==end)return null;
+    const targets=nonblank.length?nonblank:selected;
+    const uncomment=nonblank.length>0&&nonblank.every(line=>/^[ \t]*--/.test(sql.slice(line.start,line.end)));
+    const edits=targets.map(line=>{
+      const text=sql.slice(line.start,line.end),at=line.start+text.match(/^[ \t]*/)[0].length;
+      return {at,end:uncomment?at+2+(sql[at+2]===' '?1:0):at,text:uncomment?'':'-- '};
+    });
+    const first=selected[0].start,last=selected.at(-1).end;
+    let text='',cursor=first;
+    for(const edit of edits){text+=sql.slice(cursor,edit.at)+edit.text;cursor=edit.end;}
+    text+=sql.slice(cursor,last);
+    const map=position=>{
+      let delta=0;
+      for(const edit of edits){if(position<edit.at)break;if(position<=edit.end)return edit.at+delta+edit.text.length;delta+=edit.text.length-(edit.end-edit.at);}
+      return position+delta;
+    };
+    return {start:first,end:last,text,selectionStart:map(start),selectionEnd:map(end)};
+  }
   function executionPlan(sql,start=0,end=start,databaseType='postgresql') {
     if(typeof sql!=='string'||sql.length>20000||sql.includes('\0'))throw new Error('SQL maximum is 20,000 characters.');
     const selected=start!==end,text=selected?sql.slice(start,end):sql;
@@ -245,5 +271,5 @@
     const cell=v=>{const s=value(v);return /[\t\r\n"]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;};
     return [...(headers?[columns]:[]),...rows.map(row=>columns.map(c=>row[c]))].map(row=>row.map(cell).join('\t')).join('\r\n');
   }
-  return {tokens,statementRanges,executionSql,executionPlan,mutationOperations,escapeHtml,highlightSql,formatSql,quoteIdentifier,qualifiedTable,tableSql,newTab,restoreDrafts,serializeDrafts,savedSnapshot,savedDirty,viewRows,formatDetailValue,toCsv,toTsv,resultPayloadBytes,KEYWORDS};
+  return {tokens,statementRanges,executionSql,toggleLineComments,executionPlan,mutationOperations,escapeHtml,highlightSql,formatSql,quoteIdentifier,qualifiedTable,tableSql,newTab,restoreDrafts,serializeDrafts,savedSnapshot,savedDirty,viewRows,formatDetailValue,toCsv,toTsv,resultPayloadBytes,KEYWORDS};
 });

@@ -26,7 +26,7 @@ function setup({configured=true,offline=false,storage=new Map(),connections,grou
     click(){if(!this.disabled)return this.emit('click');}
     focus(){document.activeElement=this;}
     select(){this.setSelectionRange(0,this.value.length);this.focus();}
-    setSelectionRange(start,end){this.selectionStart=start;this.selectionEnd=end;}
+    setSelectionRange(start,end,direction='none'){this.selectionStart=start;this.selectionEnd=end;this.selectionDirection=direction;}
     setRangeText(text,start,end){this.value=this.value.slice(0,start)+text+this.value.slice(end);this.setSelectionRange(start+text.length,start+text.length);}
     dispatchEvent(event){for(const fn of this.listeners[event.type]||[])fn(event);}
     querySelectorAll(selector){
@@ -483,6 +483,19 @@ test('editor controls format, indent, rename, completion and errors work through
   app.setQuery(Promise.reject(new Error('synthetic failure')));await app.context.runQuery('SELECT 1');assert.equal(app.get('result-state').className,'result-state is-error');assert.match(app.get('query-output').textContent,/Execution failed/);
 });
 
+test('Ctrl and Cmd slash toggle selected SQL comments without executing and mark saved drafts dirty',async()=>{
+  const app=setup();await flush();const editor=app.get('sql-editor');editor.value='SELECT 1;\n  DELETE FROM fixture;';editor.setSelectionRange(0,editor.value.length,'backward');await editor.emit('input');await app.get('save-console').click();await app.get('saved-form').emit('submit');
+  let prevented=0;await editor.emit('keydown',{key:'/',code:'Slash',ctrlKey:true,preventDefault(){prevented++;}});
+  assert.equal(editor.value,'-- SELECT 1;\n  -- DELETE FROM fixture;');assert.equal(editor.selectionDirection,'backward');assert.equal(app.read('active().sql'),editor.value);assert.equal(app.read('C.savedDirty(active())'),true);assert.equal(prevented,1);assert.equal(app.requests.filter(r=>r.url==='/api/query').length,0);
+  app.context.persistDrafts();assert.equal(C.restoreDrafts(app.storage.get('thrift-query-workbench:drafts:v1:github:1001')).tabs[0].sql,editor.value);
+  await editor.emit('keydown',{key:'/',code:'Slash',metaKey:true});assert.equal(editor.value,'SELECT 1;\n  DELETE FROM fixture;');assert.equal(app.read('C.savedDirty(active())'),false);
+});
+test('comment shortcut ignores composition, Alt, Shift and other controls and refuses edits above SQL limit',async()=>{
+  const app=setup();await flush();const editor=app.get('sql-editor');editor.value='SELECT 1';editor.setSelectionRange(0,0);await editor.emit('input');
+  for(const extra of [{isComposing:true},{altKey:true},{shiftKey:true}]){await editor.emit('keydown',{key:'/',code:'Slash',ctrlKey:true,...extra});assert.equal(editor.value,'SELECT 1');}
+  await app.get('result-filter').emit('keydown',{key:'/',ctrlKey:true});assert.equal(editor.value,'SELECT 1');
+  editor.value='x'.repeat(20000);editor.setSelectionRange(0,20000);await editor.emit('input');await editor.emit('keydown',{key:'/',code:'Slash',ctrlKey:true});assert.equal(editor.value.length,20000);assert.match(app.get('toast').textContent,/20,000/);
+});
 test('SQL editing has a keyboard exit and cannot create an unrestorable oversized draft',async()=>{
   const app=setup();await flush();const editor=app.get('sql-editor');
   editor.value='x'.repeat(20000);editor.setSelectionRange(20000,20000);await editor.emit('input');

@@ -70,7 +70,7 @@ Tema dark dengan alur inti yang mengacu pada [query consoles dan query output Da
 
 - **Database explorer:** buka schema, klik nama tabel untuk membuka console dengan `SELECT ... LIMIT 50`, dan buka panah di samping tabel untuk melihat kolom beserta tipenya. Tombol refresh memuat ulang metadata. Filter mencari objek yang sudah dimuat.
 - **SQL consoles:** tombol `+` membuat console. Klik tab untuk berpindah, klik dua kali atau tombol rename untuk mengganti nama, dan tutup melalui tombol pada tab. Draft maksimal 20 console dipulihkan setelah reload; hasil query tidak disimpan.
-- **Editor:** syntax highlighting, nomor baris, indentasi Tab/Shift+Tab (Escape melepas fokus ke toolbar), Format, serta Ctrl+Space untuk saran keyword dan objek yang telah dimuat. Ctrl/Cmd+Enter menjalankan seleksi atau statement di posisi caret. Satu request tetap menjalankan satu statement.
+- **Editor:** syntax highlighting, nomor baris, indentasi Tab/Shift+Tab (Escape melepas fokus ke toolbar), Format, serta Ctrl+Space untuk saran keyword dan objek yang telah dimuat. Ctrl/Cmd+/ mengaktifkan/menonaktifkan komentar baris SQL. Ctrl/Cmd+Enter menjalankan seleksi atau statement di posisi caret. Satu request tetap menjalankan satu statement.
   Query UPDATE/DELETE meminta konfirmasi sebelum dikirim, termasuk melalui shortcut dan CTE (`WITH`). Pop-up menampilkan koneksi dan SQL yang dipilih; Cancel membatalkan tanpa menghapus hasil sebelumnya. Ini pengaman UI, bukan pembatas akses API atau transaksi/rollback database.
 - **Results / Output:** hasil terikat ke console asal, termasuk saat berpindah tab selama query berjalan. Klik heading kolom untuk sort, gunakan filter untuk mencari baris yang sudah dikembalikan, lalu unduh seluruh hasil filter melalui CSV/JSON. Klik nomor baris atau klik dua kali pada baris untuk detail vertikal.
 - **Layout:** rail kiri menampilkan label DB, History, dan Logs (Activity). Geser pembatas explorer/editor atau fokuskan pembatas lalu gunakan tombol panah, Home, dan End. Pada layar kecil explorer tampil sebagai overlay yang dapat ditutup dengan Escape.
@@ -103,6 +103,16 @@ Panduan konfigurasi client, batas SQL, deployment dan keamanan: [docs/MCP.md](./
 
 ### Workflow console dan copy result
 
+- Tekan **Ctrl+/** (atau **Cmd+/** di macOS) saat fokus di editor untuk toggle
+  komentar `-- ` pada baris aktif atau semua baris yang diblok. Jika semua baris
+  tidak kosong sudah berkomentar, shortcut menghapus satu marker `--` dan paling
+  banyak satu spasi sesudahnya; jika campuran, semua baris tidak kosong diberi
+  marker tambahan. Indentasi dan baris kosong dalam seleksi dipertahankan.
+  Seleksi yang berakhir tepat di awal baris berikutnya tidak mengubah baris itu.
+  Pada baris kosong tanpa seleksi, shortcut menyisipkan `-- ` untuk mulai menulis
+  komentar. Ini edit teks, bukan parser/refactor SQL: periksa hasil ketika memakai
+  literal multiline. Shortcut tidak menjalankan SQL, tidak otomatis menyimpan ke
+  server, dan tetap mengikuti pemulihan draft serta batas 20.000 karakter.
 - Blok SQL lalu klik **Execute selection** atau **Ctrl/Cmd+Enter**. Tanpa seleksi,
   hanya statement pada kursor dijalankan. Seleksi kosong/komentar tidak menjalankan
   SQL di luarnya. Maksimal 20.000 karakter dan 50 statement dalam satu seleksi.
