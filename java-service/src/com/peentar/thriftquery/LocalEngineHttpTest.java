@@ -82,6 +82,10 @@ public final class LocalEngineHttpTest {
                 inspectPending[0] = false;
                 String requestId = JsonUtil.stringField(query, "requestId");
                 post(base, "/api/activity/exports", "{\"queryRequestId\":" + JsonUtil.quote(requestId) + ",\"format\":\"csv\",\"rowCount\":1}", 200);
+                post(base, "/api/activity/exports", "{\"queryRequestId\":" + JsonUtil.quote(requestId) + ",\"format\":\"tsv\",\"rowCount\":1}", 200);
+                LocalAuthTest.expect(LocalAuthTest.valid(base,"/api/saved-consoles/local-doc").header("Content-Type","application/json").PUT(HttpRequest.BodyPublishers.ofString("{\"name\":\"Local SQL\",\"sql\":\"SELECT 1\",\"connectionId\":\"saved\",\"expectedRevision\":0}")),200);
+                LocalAuthTest.check(!get(base,"/api/saved-consoles",200).contains("SELECT 1"),"Local list metadata only");
+                LocalAuthTest.check(get(base,"/api/saved-consoles/local-doc",200).contains("SELECT 1"),"Local detail through capability");
                 get(base, "/api/activity?scope=all", 403);
                 get(base, "/api/activity/users", 403);
                 String activity = get(base, "/api/activity", 200);

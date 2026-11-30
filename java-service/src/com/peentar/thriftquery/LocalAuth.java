@@ -55,6 +55,7 @@ final class LocalAuth implements RequestAuth {
             ThriftQueryServer.sendJson(exchange, 200, body); return true;
         }
         if (Set.of("/api/health", "/api/query", "/api/databases", "/api/namespaces", "/api/tables", "/api/columns", "/api/connections", "/api/activity").contains(path)
+                || path.equals("/api/saved-consoles") || path.matches("/api/saved-consoles/[a-zA-Z0-9_-]{1,100}")
                 || path.equals("/api/local/mcp") || path.equals("/api/mcp/tokens") || path.matches("/api/mcp/tokens/[0-9a-f-]{36}")
                 || path.startsWith("/api/connections/") || path.startsWith("/api/activity/")) return false;
         return error(exchange, 404, "Endpoint not found.");

@@ -25,6 +25,7 @@ public final class SqlPolicyTest {
         check(SqlPolicy.validate("UPDATE users SET note = '" + "x".repeat(8000) + "' WHERE id = 1", 20_000).ok(),
                 "long quoted values must not overflow the parser stack");
         check(!SqlPolicy.validate("SELECT 1; DELETE FROM users", 20_000).ok(), "multiple statements should be rejected");
+        check(!SqlPolicy.validate("SELECT @$$; DELETE FROM fixture; SELECT @$$;",20_000).ok(),"Dollar user variables must not hide multiple commands without a PostgreSQL dialect");
         check(!SqlPolicy.validate("SELECT 1;\n!sh touch /tmp/unwanted", 20_000).ok(), "client commands should be rejected");
         check(!SqlPolicy.validate("!quit", 20_000).ok(), "client commands should be rejected");
         check(!SqlPolicy.validate("-- comment only", 20_000).ok(), "comment-only SQL should be rejected");
@@ -37,6 +38,11 @@ public final class SqlPolicyTest {
         check(!oversized.ok(), "oversized SQL should be rejected");
 
         System.out.println("Java SQL policy tests passed");
+        check(SqlPolicy.validate("SELECT $$a;b -- x$$;",20_000,DatabaseType.POSTGRESQL).ok(),"Dollar literal is one statement");
+        check(!SqlPolicy.validate("SELECT $$a;b$$; DELETE FROM fixture;",20_000).ok(),"Dollar literal cannot hide second command");
+        check(SqlPolicy.validate("-- note\rUPDATE fixture SET x=$tag$; DELETE$tag$;",20_000,DatabaseType.POSTGRESQL).ok(),"CR comments and tagged literal");
+        for(String invalid:new String[]{"SELECT 'broken","SELECT /* broken","SELECT $tag$broken"})check(!SqlPolicy.validate(invalid,20_000,DatabaseType.POSTGRESQL).ok(),"Unterminated token rejected");
+        check(!SqlPolicy.maskQuotedSql("SELECT $$LIMIT 9$$").contains("LIMIT"),"Limit inside dollar quote masked");
     }
 
     private static void check(boolean condition, String message) {

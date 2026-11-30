@@ -5,34 +5,34 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
   const KEYWORDS = new Set(('SELECT FROM WHERE GROUP BY ORDER HAVING LIMIT OFFSET JOIN LEFT RIGHT INNER OUTER FULL CROSS ON AS AND OR NOT NULL IS IN LIKE BETWEEN DISTINCT WITH UNION ALL CASE WHEN THEN ELSE END ASC DESC CREATE TABLE VIEW IF EXISTS INSERT INTO VALUES UPDATE SET DELETE MERGE USING MATCHED ALTER ADD DROP TRUNCATE SHOW DESCRIBE EXPLAIN TRUE FALSE OVER PARTITION COUNT SUM AVG MIN MAX CURRENT_DATE CURRENT_DATABASE').split(' '));
-  function tokens(sql) {
+  function tokens(sql,databaseType='postgresql') {
     const out = [];
     for (let i=0; i<sql.length;) {
       const start=i, char=sql[i];
-      let kind='symbol';
-      if (sql.startsWith('--',i)) { kind='comment'; i=sql.indexOf('\n',i); if(i<0)i=sql.length; }
-      else if (sql.startsWith('/*',i)) { kind='comment'; const end=sql.indexOf('*/',i+2); i=end<0?sql.length:end+2; }
-      else if (char==='$' && /^\$(?:[a-zA-Z_][\w]*)?\$/.test(sql.slice(i))) {
+      let kind='symbol',valid=true;
+      if (sql.startsWith('--',i)) { kind='comment'; i+=2;while(i<sql.length && !/[\r\n]/.test(sql[i]))i++; }
+      else if (sql.startsWith('/*',i)) { kind='comment'; const end=sql.indexOf('*/',i+2);valid=end>=0;i=end<0?sql.length:end+2; }
+      else if (databaseType==='postgresql' && char==='$' && (i===0||!/[\w$@]/.test(sql[i-1])) && /^\$(?:[a-zA-Z_][\w]*)?\$/.test(sql.slice(i))) {
         kind='string'; const delimiter=sql.slice(i).match(/^\$(?:[a-zA-Z_][\w]*)?\$/)[0];
-        const end=sql.indexOf(delimiter,i+delimiter.length);i=end<0?sql.length:end+delimiter.length;
+        const end=sql.indexOf(delimiter,i+delimiter.length);valid=end>=0;i=end<0?sql.length:end+delimiter.length;
       }
       else if (char === "'" || char === '"' || char === '`') {
-        kind=char==='`'?'identifier':'string'; i++;
+        kind=char==='`'?'identifier':'string'; i++;valid=false;
         while(i<sql.length) {
           if(sql[i]==='\\' && char!=='`') {i=Math.min(sql.length,i+2);continue;}
-          if(sql[i]===char) {if(sql[i+1]===char){i+=2;continue;}i++;break;} i++;
+          if(sql[i]===char) {if(sql[i+1]===char){i+=2;continue;}i++;valid=true;break;} i++;
         }
       } else if (/\s/.test(char)) {kind='space'; while(i<sql.length && /\s/.test(sql[i]))i++;}
       else if (/[a-zA-Z_]/.test(char)) {kind='word';while(i<sql.length && /[\w$]/.test(sql[i]))i++;}
       else if (/\d/.test(char)) {kind='number';while(i<sql.length && /[\d.]/.test(sql[i]))i++;}
       else i++;
-      out.push({kind,text:sql.slice(start,i),start,end:i});
+      out.push({kind,text:sql.slice(start,i),start,end:i,valid});
     }
     return out;
   }
-  function statementRanges(sql) {
+  function statementRanges(sql,databaseType='postgresql') {
     const out=[];let start=0,hasCode=false;
-    for(const token of tokens(sql)) {
+    for(const token of tokens(sql,databaseType)) {
       if(token.kind!=='space' && token.kind!=='comment' && token.text!==';')hasCode=true;
       if(token.kind==='symbol' && token.text===';') {
         if(hasCode)out.push({start,end:token.end});start=token.end;hasCode=false;
@@ -47,8 +47,28 @@
     const current=ranges.find(r=>start>=r.start && start<r.end) || ranges.find(r=>r.start>=start) || ranges.at(-1);
     return current?sql.slice(current.start,current.end).trim():'';
   }
-  function mutationOperations(sql) {
-    const code=tokens(sql).filter(t=>t.kind!=='space' && t.kind!=='comment');
+  function executionPlan(sql,start=0,end=start,databaseType='postgresql') {
+    if(typeof sql!=='string'||sql.length>20000||sql.includes('\0'))throw new Error('SQL maximum is 20,000 characters.');
+    const selected=start!==end,text=selected?sql.slice(start,end):sql;
+    if(tokens(text,databaseType).some(t=>!t.valid))throw new Error('Unterminated SQL quote or comment.');
+    const ranges=statementRanges(text,databaseType);
+    let plan;
+    if(!selected) {
+      const current=ranges.find(r=>start>=r.start&&start<r.end)||ranges.find(r=>r.start>=start)||ranges.at(-1);
+      plan=current?[text.slice(current.start,current.end).trim()]:[];
+    } else {
+      if(ranges.length>50)throw new Error('Select at most 50 statements.');
+      plan=ranges.map(r=>text.slice(r.start,r.end).trim());
+    }
+    for(const statement of plan){
+      const code=tokens(statement,databaseType).map(t=>t.kind==='comment'?' ':t.kind==='string'||t.kind==='identifier'?'?'.repeat(t.text.length):t.text).join('');
+      if(!/^(select|with|show|describe|desc|explain|create|insert|update|delete|merge|alter|drop|truncate)\b/i.test(code.trim()))throw new Error('Unsupported SQL command in selection.');
+      if(/(^|[\r\n])\s*!/.test(code))throw new Error('Unsupported client command in selection.');
+    }
+    return plan;
+  }
+  function mutationOperations(sql,databaseType='postgresql') {
+    const code=tokens(sql,databaseType).filter(t=>t.kind!=='space' && t.kind!=='comment');
     const word=i=>code[i]?.kind==='word'?code[i].text.toUpperCase():'';
     const pairs=new Map(),stack=[],operations=new Set();
     code.forEach((t,i)=>{
@@ -144,13 +164,27 @@
         seen.add(t.id);return true;
       }).slice(0,20).map(t=>({id:t.id,name:typeof t.name==='string'&&t.name.trim()?t.name.slice(0,80):'Console',sql:t.sql,
         ...(typeof t.connectionId==='string' && (t.connectionId==='' || /^[a-zA-Z0-9_-]{1,100}$/.test(t.connectionId))?{connectionId:t.connectionId}:{}),
+        ...savedMetadata(t),
+        ...pendingSaveMetadata(t),
         ...(t.source && typeof t.source.namespace==='string' && typeof t.source.table==='string'?{source:{namespace:t.source.namespace,table:t.source.table}}:{})}));
       if(tabs.length)return {tabs,activeId:tabs.some(t=>t.id===data.activeId)?data.activeId:tabs[0].id};
     }catch{/* Corrupt or unavailable storage starts a clean console. */}
     const tab=newTab('Console 1', 'SELECT CURRENT_DATE AS today;');
     return {tabs:[tab],activeId:tab.id};
   }
-  function serializeDrafts(state){return JSON.stringify({activeId:state.activeId,tabs:state.tabs.map(t=>({id:t.id,name:t.name,sql:t.sql,...(typeof t.connectionId==='string'?{connectionId:t.connectionId}:{}),...(t.source?{source:t.source}:{})}))});}
+  function savedSnapshot(tab){return {name:tab.name,sql:tab.sql,connectionId:tab.connectionId||null};}
+  function savedMetadata(tab){
+    const s=tab.savedSnapshot;
+    return typeof tab.savedConsoleId==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(tab.savedConsoleId)&&Number.isSafeInteger(tab.savedRevision)&&tab.savedRevision>0&&s&&typeof s.name==='string'&&s.name.length<=80&&typeof s.sql==='string'&&s.sql.length<=20000&&(s.connectionId===null||typeof s.connectionId==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(s.connectionId))
+      ?{savedConsoleId:tab.savedConsoleId,savedRevision:tab.savedRevision,savedSnapshot:savedSnapshot(s)}:{};
+  }
+  function savedDirty(tab){return Boolean(tab.savedConsoleId)&&JSON.stringify(savedSnapshot(tab))!==JSON.stringify(tab.savedSnapshot);}
+  function pendingSaveMetadata(tab){
+    const p=tab.pendingSave,id=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(v);
+    return p&&id(p.id)&&typeof p.name==='string'&&p.name.length>0&&p.name.length<=80&&typeof p.originalName==='string'&&p.originalName.length<=80&&typeof p.sql==='string'&&p.sql.length<=20000&&(p.connectionId===null||id(p.connectionId))&&Number.isSafeInteger(p.expectedRevision)&&p.expectedRevision>=0&&typeof p.reconcileRequired==='boolean'
+      ?{pendingSave:{id:p.id,tabId:tab.id,name:p.name,originalName:p.originalName,sql:p.sql,connectionId:p.connectionId,expectedRevision:p.expectedRevision,reconcileRequired:p.reconcileRequired}}:{};
+  }
+  function serializeDrafts(state){return JSON.stringify({activeId:state.activeId,tabs:state.tabs.map(t=>({id:t.id,name:t.name,sql:t.sql,...savedMetadata(t),...pendingSaveMetadata(t),...(typeof t.connectionId==='string'?{connectionId:t.connectionId}:{}),...(t.source?{source:t.source}:{})}))});}
   function compareValues(a,b) {
     if(a==null)return b==null?0:1;
     if(b==null)return -1;
@@ -204,5 +238,12 @@
     const cell=v=>{const s=v==null?'':String(v);return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
     return [columns,...rows.map(r=>columns.map(c=>r[c]))].map(r=>r.map(cell).join(',')).join('\r\n');
   }
-  return {tokens,statementRanges,executionSql,mutationOperations,escapeHtml,highlightSql,formatSql,quoteIdentifier,qualifiedTable,tableSql,newTab,restoreDrafts,serializeDrafts,viewRows,formatDetailValue,toCsv,KEYWORDS};
+  function resultPayloadBytes(result){return new TextEncoder().encode(JSON.stringify(result)).byteLength;}
+  function toTsv(columns,rows,{headers=false,singleCell=false}={}){
+    const value=v=>v==null?'NULL':String(v);
+    if(singleCell&&rows.length===1&&columns.length===1&&!headers)return value(rows[0][columns[0]]);
+    const cell=v=>{const s=value(v);return /[\t\r\n"]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;};
+    return [...(headers?[columns]:[]),...rows.map(row=>columns.map(c=>row[c]))].map(row=>row.map(cell).join('\t')).join('\r\n');
+  }
+  return {tokens,statementRanges,executionSql,executionPlan,mutationOperations,escapeHtml,highlightSql,formatSql,quoteIdentifier,qualifiedTable,tableSql,newTab,restoreDrafts,serializeDrafts,savedSnapshot,savedDirty,viewRows,formatDetailValue,toCsv,toTsv,resultPayloadBytes,KEYWORDS};
 });

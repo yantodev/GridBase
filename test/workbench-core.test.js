@@ -1,6 +1,22 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const C = require('../public/workbench-core');
+test('MySQL variable dollar signs cannot conceal statement boundaries or mutations',()=>{
+  const sql='SELECT @$$; DELETE FROM fixture; SELECT @$$;';
+  assert.equal(C.executionPlan(sql,0,sql.length,'mysql').length,3);
+  assert.deepEqual(C.mutationOperations(sql,'mysql'),['DELETE']);
+  assert.equal(C.executionPlan('SELECT $$a;b$$;',0,15,'postgresql').length,1);
+});
+test('complete selection preflight rejects unsupported and client commands',()=>{
+  for(const sql of ['UPDATE fixture SET x=1; BEGIN; UPDATE fixture SET x=2;','SELECT 1; COMMIT;','SELECT 1; \\copy fixture;','UPDATE fixture SET x=1\n!quit'])assert.throws(()=>C.executionPlan(sql,0,sql.length),/unsupported|client/i);
+});
+test('execution plan keeps explicit blank selections empty and splits only selected complete SQL', () => {
+  assert.deepEqual(C.executionPlan('SELECT 1; -- only\r\n  ',10,24),[]);
+  assert.deepEqual(C.executionPlan("SELECT $$a;b$$;\r-- note\rUPDATE fixture SET x=2;",0,49),['SELECT $$a;b$$;','-- note\rUPDATE fixture SET x=2;']);
+  assert.deepEqual(C.mutationOperations('-- read\rDELETE FROM fixture;'),['DELETE']);
+  for(const sql of ["SELECT 'broken",'SELECT /* broken','SELECT $tag$broken'])assert.throws(()=>C.executionPlan(sql),/unterminated/i);
+  assert.throws(()=>C.executionPlan('SELECT 1;'.repeat(51),0,459),/50/);
+});
 test('row detail formats JSON objects and arrays without changing their values', () => {
   for (const [value,want] of [
     ['{"user":{"name":"Ayu","active":true},"tags":["sql","json"],"extra":null}', '{\n  "user": {\n    "name": "Ayu",\n    "active": true\n  },\n  "tags": [\n    "sql",\n    "json"\n  ],\n  "extra": null\n}'],

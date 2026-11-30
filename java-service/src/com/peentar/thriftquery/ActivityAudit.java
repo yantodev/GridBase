@@ -32,6 +32,7 @@ final class ActivityAudit {
             case "/api/connections" -> method.equals("GET") ? "connection.list" : "connection.save";
             case "/api/connection-groups" -> method.equals("GET") ? "group.list" : "group.create";
             case "/api/connection-group-memberships" -> "connection.group";
+            case "/api/saved-consoles" -> "console.list";
             case "/api/connections/test", "/api/connections/connect", "/api/connections/disconnect" -> method.equals("POST")
                     ? "connection." + path.substring("/api/connections/".length())
                     : method.equals("DELETE") ? "connection.delete" : "connection.details";
@@ -42,7 +43,8 @@ final class ActivityAudit {
             case "/api/columns" -> "metadata.columns";
             case "/api/activity/exports" -> "result.export_requested";
             case "/api/mcp/tokens" -> method.equals("POST") ? "token.create" : method.equals("DELETE") ? "token.revoke" : null;
-            default -> path.matches("/api/connection-groups/[a-zA-Z0-9_-]{1,100}") ? (method.equals("DELETE") ? "group.delete" : "group.rename")
+            default -> path.matches("/api/saved-consoles/[a-zA-Z0-9_-]{1,100}") ? (method.equals("DELETE") ? "console.delete" : method.equals("PUT") ? "console.save" : "console.read")
+                    : path.matches("/api/connection-groups/[a-zA-Z0-9_-]{1,100}") ? (method.equals("DELETE") ? "group.delete" : "group.rename")
                     : method.equals("DELETE") && path.matches("/api/mcp/tokens/[a-zA-Z0-9_-]{1,100}") ? "token.revoke"
                     : path.matches("/api/connections/[a-zA-Z0-9_-]{1,100}")
                     ? (method.equals("DELETE") ? "connection.delete" : "connection.details") : null;

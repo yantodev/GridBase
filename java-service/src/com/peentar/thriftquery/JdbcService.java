@@ -86,14 +86,14 @@ public final class JdbcService {
             mcp.remainingNanos();
             if (mcp.readOnly()) McpSqlPolicy.validate(sql, profile.type());
             else {
-                SqlPolicy.Result checked = SqlPolicy.validate(sql, 20_000);
+                SqlPolicy.Result checked = SqlPolicy.validate(sql, 20_000, profile.type());
                 if (!checked.ok()) throw new IllegalArgumentException(checked.error());
                 sql = checked.sql();
             }
-            QueryLimits.Plan plan = QueryLimits.plan(sql, config.defaultQueryLimit);
+            QueryLimits.Plan plan = QueryLimits.plan(sql, config.defaultQueryLimit, profile.type());
             return mcpQuery(plan.sql(), Math.min(plan.rowLimit(), mcp.rowLimit()));
         }
-        QueryLimits.Plan plan = QueryLimits.plan(sql, config.defaultQueryLimit);
+        QueryLimits.Plan plan = QueryLimits.plan(sql, config.defaultQueryLimit, profile.type());
         return query(plan.sql(), plan.rowLimit());
     }
 

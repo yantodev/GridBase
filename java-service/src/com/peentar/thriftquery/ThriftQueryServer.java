@@ -96,6 +96,7 @@ public final class ThriftQueryServer {
         route("/api/connections", this::connectionRoutes);
         route("/api/connection-groups", this::groupRoutes);
         route("/api/connection-group-memberships", this::groupMembership);
+        route("/api/saved-consoles", new SavedConsoleApi()::handle);
         route("/api/query", this::query);
         route("/api/databases", this::databases);
         route("/api/namespaces", this::namespaces);
@@ -125,7 +126,7 @@ public final class ThriftQueryServer {
                 if (actual.startsWith("/api/") && user == null) {
                     sendJson(exchange, 401, error("Silakan login dengan GitHub.")); return;
                 }
-                if (!path.equals("/") && !path.equals("/api/connections") && !path.equals("/api/connection-groups") && !path.equals("/api/activity") && !path.equals("/api/mcp/tokens") && !actual.equals(path)) {
+                if (!path.equals("/") && !path.equals("/api/connections") && !path.equals("/api/connection-groups") && !path.equals("/api/saved-consoles") && !path.equals("/api/activity") && !path.equals("/api/mcp/tokens") && !actual.equals(path)) {
                     sendJson(exchange, 404, error("Endpoint tidak ditemukan.")); return;
                 }
                 exchange.beginOperation();
@@ -341,15 +342,17 @@ public final class ThriftQueryServer {
             String body = readBody(exchange);
             String sql = JsonUtil.stringField(body, "sql");
             ActivityAudit.sql(exchange, sql);
-            SqlPolicy.Result validation = SqlPolicy.validate(sql, MAX_SQL_LENGTH);
-            if (!validation.ok()) {
-                sendJson(exchange, 422, error(validation.error()));
-                return;
-            }
-            JdbcService jdbc = auditedService(exchange, connections, JsonUtil.stringFieldOrDefault(body, "connectionId", ""));
+            var object = StrictJson.object(body);
+            String generation = object.has("expectedGeneration") ? StrictJson.string(object,"expectedGeneration",100) : null;
+            String target = generation == null ? JsonUtil.stringFieldOrDefault(body,"connectionId","") : StrictJson.string(object,"connectionId",100);
+            JdbcService jdbc = auditedService(exchange, connections, target, generation);
+            SqlPolicy.Result validation = SqlPolicy.validate(sql, MAX_SQL_LENGTH, jdbc.profile().type());
+            if (!validation.ok()) { sendJson(exchange,422,error(validation.error())); return; }
             var result = jdbc.query(validation.sql());
             ActivityAudit.result(exchange, result);
             sendJson(exchange, 200, "{\"requestId\":" + JsonUtil.quote(ActivityAudit.requestId(exchange)) + "," + result.toJson().substring(1));
+        } catch (ConnectionRegistry.StaleGenerationException stale) {
+            sendJson(exchange, 412, error(stale.getMessage()));
         } catch (IllegalArgumentException error) {
             sendJson(exchange, 400, error("Request tidak valid."));
         } catch (ConnectionRegistry.UnknownConnectionException error) {
@@ -436,13 +439,17 @@ public final class ThriftQueryServer {
     }
 
     private static JdbcService auditedService(HttpExchange exchange, ConnectionRegistry connections, String requestedId) {
+        return auditedService(exchange, connections, requestedId, null);
+    }
+
+    private static JdbcService auditedService(HttpExchange exchange, ConnectionRegistry connections, String requestedId, String generation) {
         String id;
         JdbcService jdbc;
         synchronized (connections) {
             id = requestedId == null || requestedId.isBlank() ? connections.defaultId() : requestedId;
             // Record even unknown targets, but capture the immutable service under the same lock.
             ActivityAudit.connection(exchange, id);
-            jdbc = connections.require(id);
+            jdbc = connections.require(id, generation);
         }
         return jdbc;
     }

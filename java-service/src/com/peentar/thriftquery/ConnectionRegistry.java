@@ -75,6 +75,15 @@ public final class ConnectionRegistry {
         return entry.service();
     }
 
+    public synchronized JdbcService require(String id, String expectedGeneration) {
+        if (expectedGeneration == null) return require(id);
+        if (!ConnectionSettings.validGeneration(expectedGeneration) || id == null || !id.matches("[a-zA-Z0-9_-]{1,100}")) throw new IllegalArgumentException();
+        Entry entry = entries.get(id);
+        if (entry == null || !entry.connected()) throw new UnknownConnectionException();
+        if (!expectedGeneration.equals(entry.settings().generation())) throw new StaleGenerationException();
+        return entry.service();
+    }
+
     public synchronized void disconnect(String id) {
         Entry entry = entries.get(id);
         if (entry == null || !entry.connected()) throw new UnknownConnectionException();
@@ -164,10 +173,18 @@ public final class ConnectionRegistry {
         return store;
     }
 
+    public synchronized List<SavedConsole> savedConsoles() { return groupStore().savedConsoles(); }
+    public synchronized SavedConsole savedConsole(String id) { return groupStore().savedConsole(id); }
+    public synchronized SavedConsole saveConsole(String id, String name, String sql, String connectionId, long expectedRevision) {
+        return groupStore().saveConsole(id, name, sql, connectionId, expectedRevision);
+    }
+    public synchronized void deleteSavedConsole(String id, long expectedRevision) { groupStore().deleteSavedConsole(id, expectedRevision); }
+
     public record Entry(String id, ConnectionSettings settings, JdbcService service, boolean connected) {
         public String toJson() {
             String profile = service.profile().safeJson();
             return "{\"id\":" + JsonUtil.quote(id) + ",\"connected\":" + connected
+                    + ",\"generation\":" + JsonUtil.quote(settings.generation())
                     + ",\"mcpReadOnly\":" + settings.mcpReadOnly() + "," + profile.substring(1);
         }
     }
@@ -178,6 +195,10 @@ public final class ConnectionRegistry {
 
     public static final class UnknownConnectionException extends RuntimeException {
         UnknownConnectionException() { super("Koneksi tidak ditemukan. Hubungkan kembali koneksi yang dipilih."); }
+    }
+
+    public static final class StaleGenerationException extends RuntimeException {
+        StaleGenerationException() { super("Koneksi telah berubah. Refresh koneksi sebelum menjalankan query lagi."); }
     }
 
     @FunctionalInterface

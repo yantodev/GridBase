@@ -60,7 +60,7 @@ public final class McpProfileTest {
             var profile = registry.mcp("chosen");
             check(profile.id().equals("chosen") && profile.readOnly() && profile.service().profile().name().equals("fixture"), "MCP profile returns exact saved settings");
             String summary = registry.entries().get(0).toJson();
-            check(summary.contains("\"mcpReadOnly\":true") && !summary.contains("fixture-password") && !summary.contains("generation"), "Connection summary exposes read-only declaration without credentials or grants");
+            check(summary.contains("\"mcpReadOnly\":true") && summary.contains("\"generation\":"+JsonUtil.quote(first)) && !summary.contains("fixture-password") && !summary.contains("\"grants\""), "Connection summary exposes read-only declaration and non-secret generation without credentials or grants");
             check(UUID.fromString(first).version() == 4, "Saved profiles need random UUID generations");
             check(registry.defaultId() == null, "Saved disconnected profiles must not become browser defaults");
             expectMissing(() -> generation(registry, ""));

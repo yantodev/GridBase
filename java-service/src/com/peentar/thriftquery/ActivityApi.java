@@ -19,7 +19,7 @@ final class ActivityApi {
                 String body = ThriftQueryServer.readBody(exchange);
                 String reference = JsonUtil.stringField(body, "queryRequestId"), format = JsonUtil.stringField(body, "format");
                 long rows = JsonUtil.nonnegativeLongField(body, "rowCount");
-                if (!Set.of("csv", "json").contains(format)) throw new IllegalArgumentException();
+                if (!Set.of("csv", "json", "tsv").contains(format)) throw new IllegalArgumentException();
                 AuditStore.Event query = audit.store.ownedQuery(reference, actor.ownerKey());
                 if (query == null) { jsonError(exchange, 404, "Eksekusi query tidak ditemukan."); return; }
                 if (query.returnedRows == null || rows > query.returnedRows) throw new IllegalArgumentException();

@@ -222,7 +222,7 @@ final class McpServer implements AutoCloseable {
                 boolean readOnly = token.scope().equals("read_only") || profile.readOnly() || token.grants().stream().filter(g -> g.connectionId().equals(profile.id())).findFirst().orElseThrow().readOnly();
                 if (name.equals("execute_query")) {
                     if (readOnly) McpSqlPolicy.validate(sql, profile.service().profile().type());
-                    else { var policy = SqlPolicy.validate(sql, 20000); if (!policy.ok()) throw new IllegalArgumentException(); sql = policy.sql(); }
+                    else { var policy = SqlPolicy.validate(sql, 20000, profile.service().profile().type()); if (!policy.ok()) throw new IllegalArgumentException(); sql = policy.sql(); }
                 }
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(config.timeoutSeconds);
                 JdbcService jdbc = profile.service().forMcp(new McpExecutionPolicy(profile.generation(), readOnly, 500, 1000, deadline));

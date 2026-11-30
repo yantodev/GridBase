@@ -81,6 +81,8 @@ function setup({connections=[{id:'ro',name:'Read replica',type:'postgresql',mcpR
   },Event:class{constructor(type){this.type=type;}},URL,URLSearchParams,Blob,console});
   if(fs.existsSync(path.join(root,'public/mcp.js')))vm.runInContext(fs.readFileSync(path.join(root,'public/mcp.js'),'utf8'),context);
   vm.runInContext(fs.readFileSync(path.join(root,'public/activity.js'),'utf8'),context);
+  context.WorkbenchCore=window.WorkbenchCore;
+  for(const [script,name] of [['script-execution.js','GridBaseScripts'],['saved-consoles.js','GridBaseSavedConsoles'],['result-clipboard.js','GridBaseResultClipboard']]){vm.runInContext(fs.readFileSync(path.join(root,'public',script),'utf8'),context);window[name]=context[name];}
   vm.runInContext(fs.readFileSync(path.join(root,'public/app.js'),'utf8'),context);
   document.querySelector('#app').hidden=false;
   return {context,document,window,storage,requests,copies,get:id=>document.querySelector('#'+id),read:code=>vm.runInContext(code,context),setHandler:fn=>{handler=fn;}};

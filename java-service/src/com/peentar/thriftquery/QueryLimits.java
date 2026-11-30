@@ -13,7 +13,10 @@ final class QueryLimits {
     private record Token(String word, int start, int end) { }
 
     static Plan plan(String sql, int defaultLimit) {
-        String masked = SqlPolicy.maskQuotedSql(sql);
+        return plan(sql,defaultLimit,DatabaseType.POSTGRESQL);
+    }
+    static Plan plan(String sql, int defaultLimit, DatabaseType type) {
+        String masked = SqlPolicy.maskQuotedSql(sql,type);
         List<Token> words = new ArrayList<>();
         Matcher tokens = TOKEN.matcher(masked);
         int depth = 0;

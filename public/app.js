@@ -106,6 +106,31 @@ async function api(url, options = {}) {
   return data;
 }
 const activity = window.GridBaseActivity.mount({api,user:window.GridBaseSession.user,capabilities:window.GridBaseSession.capabilities});
+const scripts = window.GridBaseScripts.create({api,getConnection:id=>state.connections.get(id),setToast,changed:tab=>{
+  for(const entry of tab.executions || [])if(entry.status==='success'&&!entry.remembered){entry.remembered=true;state.history.unshift({sql:entry.sql,connectionId:tab.connectionId,rows:entry.result.rows.length,ranAt:Date.now()});state.history=state.history.slice(0,MAX_HISTORY_ITEMS);saveHistory();renderHistory();}
+  renderTabs();if(state.activeId===tab.id){renderResults();updateConnectionUI();}
+}});
+const sourceRunning = id => state.tabs.some(tab=>tab.running&&tab.connectionId===id);
+const savedConsoles=window.GridBaseSavedConsoles.mount({api,setToast,readActive:()=>{rememberEditor();const tab=active();return {...tab,tabId:tab.id};},
+  readPending:()=>state.tabs.find(t=>t.pendingSave?.reconcileRequired)?.pendingSave||null,
+  pendingChanged:(id,item)=>{const tab=state.tabs.find(t=>t.id===id);if(!tab)return;if(item)tab.pendingSave=item;else delete tab.pendingSave;window.localStorage.setItem(DRAFT_STORAGE_KEY,C.serializeDrafts(state));},
+  markSaved:(id,detail,snapshot)=>{const tab=state.tabs.find(t=>t.id===id);if(!tab)return;if(tab.name===snapshot.originalName)tab.name=detail.name;tab.savedConsoleId=detail.id;tab.savedRevision=detail.revision;tab.savedSnapshot=C.savedSnapshot(detail);delete tab.pendingSave;persistDrafts();renderTabs();},
+  openDocument:(detail,copy=false)=>{
+    const existing=!copy&&state.tabs.find(t=>t.savedConsoleId===detail.id);if(existing){switchTab(existing.id);return;}
+    const target=detail.connectionId&&state.connections.has(detail.connectionId)?detail.connectionId:'';
+    const tab=addConsole(detail.sql,detail.name,undefined,target);if(!tab)return;
+    if(!copy){tab.savedConsoleId=detail.id;tab.savedRevision=detail.revision;tab.savedSnapshot=C.savedSnapshot(detail);}
+    if(detail.connectionId&&!target)setToast('Saved connection unavailable. Console opened unbound.');persistDrafts();renderTabs();
+  },deleted:id=>{for(const tab of state.tabs)if(tab.savedConsoleId===id){delete tab.savedConsoleId;delete tab.savedRevision;delete tab.savedSnapshot;}persistDrafts();renderTabs();}
+});
+window.addEventListener('gridbase:session-invalidated',()=>savedConsoles.invalidate());
+window.addEventListener('gridbase:session-invalidated',()=>scripts.invalidate());
+let resultView=null,resultRevision=0;
+const clipboard=window.GridBaseResultClipboard.mount({root:$('#results-table-wrap'),buttons:{selection:$('#copy-result'),row:$('#copy-row'),headers:$('#copy-headers'),allFiltered:$('#copy-all'),prepared:$('#copy-prepared')},exportRequested:activity.exportRequested,getContext:()=>resultView,setToast,isCurrent:s=>resultView?.tabId===s.tabId&&resultView?.revision===s.revision});
+window.addEventListener('gridbase:session-invalidated',()=>clipboard.invalidate());
+window.addEventListener('pagehide',()=>clipboard.invalidate());
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')clipboard.invalidate();});
+document.addEventListener('close',()=>{clipboard.invalidate();renderResults();},true);
 window.GridBaseMcp?.mount({api, user:window.GridBaseSession.user});
 function connectionType() { return $('#database-type').value; }
 function updateConnectionType() {
@@ -162,7 +187,7 @@ function loadConnectionForm(profile) {
   if (profile.jdbcUrl) $('#connection-jdbc-url').value = profile.jdbcUrl;
 }
 async function editConnection(profile) {
-  if (state.connectionPending) return;
+  if (state.connectionPending || sourceRunning(profile.id)) {setToast('Wait for this connection’s queries to finish.');return;}
   const version = ++connectionFormVersion;
   loadConnectionForm({...state.connectionProfiles.find(item => item.id === profile.id), ...profile});
   if (!state.connections.get(profile.id)?.serverSaved) {
@@ -241,7 +266,7 @@ function updateConnectionBusy() {
   for (const node of $('#saved-connection-list').querySelectorAll('button')) node.disabled = state.connectionPending;
 }
 async function deleteConnection(id) {
-  if (state.connectionPending) return;
+  if (state.connectionPending || sourceRunning(id)) return;
   ++connectionFormVersion; state.connectionLoading = false; setConnectionBusy(true);
   try {
     if (state.connections.get(id)?.serverSaved) await api('/api/connections/' + encodeURIComponent(id), {method:'DELETE'});
@@ -257,7 +282,7 @@ async function deleteConnection(id) {
   finally { setConnectionBusy(false); }
 }
 async function disconnectConnection(id) {
-  if (state.connectionPending || state.connectionLoading) return;
+  if (state.connectionPending || state.connectionLoading || sourceRunning(id)) return;
   setConnectionBusy(true);
   try {
     await api('/api/connections/disconnect', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({connectionId:id})});
@@ -269,7 +294,7 @@ async function disconnectConnection(id) {
   finally { setConnectionBusy(false); }
 }
 async function requestConnection(path) {
-  if (state.connectionPending || state.connectionLoading) return null;
+  if (state.connectionPending || state.connectionLoading || sourceRunning(state.editingConnectionId)) return null;
   if ($('#connection-form').reportValidity && !$('#connection-form').reportValidity()) return null;
   const payload = connectionPayload();
   if (!payload.name || !payload.username || !payload.password || (payload.type === 'hive' && !payload.jdbcUrl)) {
@@ -311,6 +336,7 @@ function updateCaret() {
   $('#caret-position').textContent = `Ln ${lines.length}, Col ${lines.at(-1).length + 1}`;
   const tab = active();
   if (tab) { tab.selectionStart = editor.selectionStart; tab.selectionEnd = editor.selectionEnd; }
+  updateRunButton();
 }
 function syncScroll() {
   $('#sql-highlight').scrollTop = editor.scrollTop;
@@ -334,7 +360,7 @@ function renderTabs() {
       select.setAttribute('role', 'tab'); select.setAttribute('aria-selected', String(selected));
       select.setAttribute('aria-controls', 'console-panel'); select.tabIndex = selected ? 0 : -1;
       select.title = `${tab.name} · ${state.connections.get(tab.connectionId)?.name || 'No connection'}${tab.running ? ' · Running…' : ''} (double-click to rename)`;
-      select.append(icon(tab.source ? 'table' : 'code'), element('span', 'tab-name', tab.name + (tab.running ? ' · Running…' : '')));
+      select.append(icon(tab.source ? 'table' : 'code'), element('span', 'tab-name', tab.name + (C.savedDirty(tab)?' *':'') + (tab.running ? ' · Running…' : '')));
       select.addEventListener('dblclick', openRename);
       select.addEventListener('keydown', event => {
         const index = state.tabs.indexOf(tab); let target;
@@ -373,9 +399,11 @@ function addConsole(sql = '', name, source, connectionId = state.selectedConnect
 function closeTab(id) {
   const tab = state.tabs.find(t => t.id === id);
   if (!tab || tab.running) return;
-  if (tab.sql.trim() && !window.confirm(`Close “${tab.name}”? Its SQL draft and results will be removed.`)) return;
+  if(!savedConsoles.canClose(id)){setToast('Reconcile this console save before closing its tab.');return;}
+  if ((C.savedDirty(tab)||!tab.savedConsoleId&&tab.sql.trim()) && !window.confirm(`Close “${tab.name}”? Its local SQL draft and results will be removed. Saved server copies are kept.`)) return;
   rememberEditor();
   const index = state.tabs.indexOf(tab); state.tabs.splice(index, 1);
+  scripts.clear(tab);
   if (!state.tabs.length) { const empty = C.newTab('Console 1'); if (state.selectedConnectionId) empty.connectionId = state.selectedConnectionId; state.tabs.push(empty); }
   const target = state.activeId === id ? state.tabs[Math.min(index, state.tabs.length - 1)].id : state.activeId;
   // The active draft was already captured before removing its tab.
@@ -387,7 +415,7 @@ function openRename() {
 }
 function updateRunButton() {
   $('#run-query').disabled = !tabConnection()?.connected || Boolean(active()?.running);
-  $('#run-query').querySelector('span').textContent = active()?.running ? 'Executing…' : 'Execute';
+  $('#run-query').querySelector('span').textContent = active()?.running ? 'Executing…' : editor.selectionStart!==editor.selectionEnd ? 'Execute selection' : 'Execute';
   $('#console-panel').setAttribute('aria-busy', String(Boolean(active()?.running)));
   $('#console-connection').disabled = Boolean(active()?.running);
 }
@@ -755,6 +783,11 @@ function resultMessage(title, detail, mode = '') {
 }
 function renderResults() {
   const tab = active(), result = tab.result;
+  clipboard.reset();resultView=null;resultRevision++;
+  const selector=$('#statement-select');selector.replaceChildren();
+  (tab.executions||[]).forEach((entry,i)=>{const option=element('option','',`${i+1}. ${entry.status}${entry.warning?' · audit incomplete':''} · ${entry.sql.slice(0,70)}`);option.value=String(i);selector.append(option);});
+  selector.value=String(tab.executionIndex||0);selector.disabled=Boolean(tab.running);selector.hidden=!tab.executions?.length;
+  $('#clear-results').disabled=Boolean(tab.running)||!tab.executions?.length;
   $('#result-filter').value = tab.filter || '';
   $('#results-table-wrap').hidden = true; $('#result-toolbar').hidden = true; $('#results-pagination').hidden = true; $('#result-state').hidden = true;
   $('#result-count').textContent = result?.columns.length ? String(result.rows.length) : '';
@@ -776,7 +809,7 @@ function renderResults() {
   $('#export-csv').disabled = !rows.length; $('#export-json').disabled = !rows.length;
   if (!rows.length) { resultMessage(result.rows.length ? 'No matching rows' : 'No rows returned',result.rows.length ? 'Try a different filter or clear it to show all returned rows.' : 'The statement succeeded and returned an empty result set.'); return; }
   const wrap = $('#results-table-wrap'); wrap.replaceChildren(); wrap.hidden = false;
-  const table = element('table','results-table'); table.setAttribute('aria-label','Query results for ' + tab.name);
+  const table = element('table','results-table'); table.setAttribute('aria-label','Query results for ' + tab.name);table.setAttribute('role','grid');
   const head = element('thead'), header = element('tr'), number = element('th','row-number','#'); number.scope = 'col'; header.append(number);
   result.columns.forEach(column => {
     const th = element('th'); th.scope = 'col';
@@ -787,12 +820,13 @@ function renderResults() {
     sort.dataset.column = column; sort.title = 'Sort by ' + column; th.append(sort); header.append(th);
   }); head.append(header); table.append(head);
   const body = element('tbody');
-  rows.slice(start,start + RESULTS_PAGE_SIZE).forEach(({row,index}) => {
+  rows.slice(start,start + RESULTS_PAGE_SIZE).forEach(({row,index},rowIndex) => {
     const tr = element('tr'), rowNumber = element('td','row-number');
     const detail = button(String(index + 1),'',()=>openRowDetail(row,result.columns,index + 1)); detail.title = 'Open row ' + (index + 1) + ' detail'; detail.setAttribute('aria-label',detail.title); rowNumber.append(detail); tr.append(rowNumber);
     tr.addEventListener('dblclick',()=>openRowDetail(row,result.columns,index + 1));
-    result.columns.forEach(column => {const value=row[column];const cell=element('td',value==null?'null-value':'',value==null?'NULL':String(value));cell.title=cell.textContent;tr.append(cell);}); body.append(tr);
+    result.columns.forEach((column,columnIndex) => {const value=row[column];const cell=element('td',value==null?'null-value':'',value==null?'NULL':String(value));cell.title=cell.textContent;cell.dataset.cell='true';cell.dataset.row=String(rowIndex);cell.dataset.col=String(columnIndex);cell.setAttribute('role','gridcell');cell.setAttribute('aria-label',column+' · row '+(index+1));tr.append(cell);}); body.append(tr);
   }); table.append(body); wrap.append(table);
+  resultView={tabId:tab.id,requestId:result.requestId,revision:resultRevision,columns:result.columns,rows:rows.slice(start,start+RESULTS_PAGE_SIZE),allRows:rows};clipboard.bind(resultView);
   $('#results-pagination').hidden = false;
   $('#results-range').textContent = `${start + 1}–${Math.min(start+RESULTS_PAGE_SIZE,rows.length)} of ${rows.length} rows${tab.filter ? ' (filtered)' : ''}`;
   $('#results-page').textContent = `${tab.page} / ${pages}`;
@@ -806,30 +840,17 @@ function openRowDetail(row,columns,index) {
 async function runQuery(explicitSql) {
   const tab = active();
   if(tab.running || !tabConnection()?.connected)return;
-  const connectionId = tab.connectionId;
+  const connectionId = tab.connectionId,generation=tabConnection().generation,databaseType=tabConnection().type;
   rememberEditor();
-  const sql = typeof explicitSql === 'string' ? explicitSql : C.executionSql(editor.value,editor.selectionStart,editor.selectionEnd);
-  if(!sql.trim()) { setToast('Write a SQL statement before executing.'); editor.focus(); return; }
-  const mutations = C.mutationOperations(sql);
+  let statements;try{statements=typeof explicitSql==='string'?C.executionPlan(explicitSql,0,explicitSql.length,databaseType):C.executionPlan(editor.value,editor.selectionStart,editor.selectionEnd,databaseType);}catch(error){setToast(error.message);return;}
+  if(!statements.length) { setToast('Write a SQL statement before executing.'); editor.focus(); return; }
+  if(!generation){setToast('Refresh connections before executing: profile generation is unavailable.');return;}
+  const sql=statements.join('\n');
+  const mutations = C.mutationOperations(sql,databaseType);
   if(mutations.length && !window.confirm(`Jalankan ${mutations.join(' / ')} pada koneksi “${tabConnection().name}”?\n\nQuery ini akan mengubah atau menghapus data. Pastikan kondisi WHERE sudah sesuai.\n\n${sql}`)) {
     setToast('Eksekusi query dibatalkan.'); editor.focus(); return;
   }
-  tab.running=true; tab.error=''; tab.result=null; tab.output='Executing…\n\n'+sql; tab.dock='results'; tab.page=1; tab.filter=''; tab.sort=null;
-  renderTabs(); renderResults(); updateRunButton();
-  try {
-    const result = await api('/api/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sql,connectionId})});
-    if(!Array.isArray(result.columns) || !Array.isArray(result.rows)) throw new Error('Format hasil query tidak valid.');
-    tab.result=result;
-    const affected = Number.isInteger(result.updateCount) && result.updateCount >= 0;
-    const summary = result.columns.length ? `${result.rows.length} rows returned${result.truncated ? ' (server row cap reached)' : ''}.` : affected ? `${result.updateCount} rows affected.` : 'Statement completed. Affected-row count unavailable.';
-    tab.output = `${new Date().toLocaleTimeString('id-ID')} · ${result.durationMs} ms\n${summary}\n\n${sql}`;
-    state.history.unshift({sql,connectionId,rows:result.rows.length,ranAt:Date.now()}); state.history=state.history.slice(0,MAX_HISTORY_ITEMS);saveHistory();renderHistory();
-    setToast(tab.name + ' · ' + summary);
-  } catch(error) { tab.error=error.message;tab.output='Execution failed\n'+error.message+'\n\n'+sql;setToast(tab.name+' · Query failed'); }
-  finally {
-    tab.running=false;renderTabs();
-    if(state.activeId===tab.id){renderResults();updateConnectionUI();}
-  }
+  await scripts.run(tab,{statements,connectionId,generation});
 }
 async function exportResult(format) {
   const tab=active(), result=tab.result;if(!result)return;
@@ -892,17 +913,21 @@ function configureResizer(node,horizontal) {
     node.addEventListener('pointermove',move);node.addEventListener('pointerup',end);node.addEventListener('pointercancel',end);
   });
 }
-editor.addEventListener('input',()=>{active().sql=editor.value;updateEditor();window.clearTimeout(saveTimer);saveTimer=window.setTimeout(persistDrafts,300);});
+editor.addEventListener('input',()=>{active().sql=editor.value;updateEditor();renderTabs();window.clearTimeout(saveTimer);saveTimer=window.setTimeout(persistDrafts,300);});
 editor.addEventListener('scroll',syncScroll);
 for(const name of ['click','keyup','select'])editor.addEventListener(name,updateCaret);
 editor.addEventListener('keydown',event=>{
   if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runQuery();}
+  else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();savedConsoles.save();}
   else if((event.ctrlKey||event.metaKey)&&event.code==='Space'){event.preventDefault();showCompletion();}
   else if(event.key==='Escape'){event.preventDefault();$('#format-query').focus();setToast('Editor focus released. Use Tab to navigate controls.');}
   else if(event.key==='Tab'){event.preventDefault();indentEditor(event.shiftKey);}
   else if(event.key==='Enter' && !event.ctrlKey && !event.metaKey){event.preventDefault();const prefix=editor.value.slice(0,editor.selectionStart).split('\n').at(-1).match(/^\s*/)[0];replaceEditor(editor.selectionStart,editor.selectionEnd,'\n'+prefix);}
 });
 $('#run-query').addEventListener('click',()=>runQuery());
+$('#save-console').addEventListener('click',()=>savedConsoles.save());$('#saved-consoles').addEventListener('click',()=>savedConsoles.show());
+$('#statement-select').addEventListener('change',()=>{const tab=active();if(tab.running)return;const index=Number($('#statement-select').value),entry=tab.executions?.[index];if(!entry)return;tab.executionIndex=index;tab.result=entry.result||null;tab.error=entry.error||entry.warning||'';tab.output=entry.output||entry.error||entry.status;tab.filter='';tab.sort=null;tab.page=1;renderResults();});
+$('#clear-results').addEventListener('click',()=>{scripts.clear(active());renderResults();});
 $('#new-console').addEventListener('click',()=>addConsole());
 $('#rename-console').addEventListener('click',openRename);
 $('#rename-form').addEventListener('submit',event=>{event.preventDefault();const name=$('#console-name').value.trim();if(!name)return;active().name=name;persistDrafts();renderTabs();$('#rename-dialog').close();});
@@ -926,7 +951,7 @@ $('#add-connection').addEventListener('click',()=>openConnectionManager());
 $('#disconnect-connection').addEventListener('click',()=>disconnectConnection(state.editingConnectionId));
 $('#console-connection').addEventListener('change',()=>{
   const tab=active(); if(tab.running)return;
-  tab.connectionId=$('#console-connection').value; delete tab.source; tab.result=null; tab.error=''; tab.output='';
+  scripts.clear(tab);tab.connectionId=$('#console-connection').value; delete tab.source;
   if(tab.connectionId)state.selectedConnectionId=tab.connectionId;
   persistDrafts(); updateConnectionUI(); renderTabs(); renderResults(); renderExplorer();
 });

@@ -82,6 +82,7 @@ public final class ConnectionStore {
                     statement.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS connections_owner_id ON connections(owner_id,id)");
                     statement.executeUpdate("CREATE TABLE IF NOT EXISTS connection_groups (owner_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, PRIMARY KEY(owner_id,id), UNIQUE(owner_id,name_key))");
                     statement.executeUpdate("CREATE TABLE IF NOT EXISTS connection_group_memberships (owner_id TEXT NOT NULL, connection_id TEXT NOT NULL, group_id TEXT NOT NULL, PRIMARY KEY(owner_id,connection_id), FOREIGN KEY(owner_id,connection_id) REFERENCES connections(owner_id,id) ON DELETE CASCADE, FOREIGN KEY(owner_id,group_id) REFERENCES connection_groups(owner_id,id) ON DELETE CASCADE)");
+                    statement.executeUpdate("CREATE TABLE IF NOT EXISTS saved_consoles (owner_id TEXT NOT NULL, id TEXT NOT NULL, payload BLOB NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(owner_id,id))");
                     statement.executeUpdate("PRAGMA user_version=2");
                 }
             } catch (Exception error) { throw new StoreException(); }
@@ -114,11 +115,94 @@ public final class ConnectionStore {
     }
 
     public synchronized void delete(String id) {
-        try (Connection connection = open(); var statement = connection.prepareStatement("DELETE FROM connections WHERE id=? AND owner_id=?")) {
-            statement.setString(1, id);
-            statement.setString(2, ownerId);
-            statement.executeUpdate();
-        } catch (Exception error) { throw new StoreException(); }
+        groupTransaction(connection -> {
+            for (SavedConsole document : readConsoles(connection)) {
+                if (id.equals(document.connectionId())) writeConsole(connection, new SavedConsole(document.id(), document.name(), document.sql(), null,
+                        document.revision() + 1, System.currentTimeMillis()));
+            }
+            try (var statement = connection.prepareStatement("DELETE FROM connections WHERE id=? AND owner_id=?")) {
+                statement.setString(1, id); statement.setString(2, ownerId); statement.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    public java.util.List<SavedConsole> savedConsoles() {
+        return groupTransaction(this::readConsoles);
+    }
+
+    private java.util.List<SavedConsole> readConsoles(Connection connection) throws Exception {
+        var documents = new java.util.ArrayList<SavedConsole>();
+        try (var sql = connection.prepareStatement("SELECT id,payload,revision,updated_at FROM saved_consoles WHERE owner_id=? ORDER BY updated_at DESC,id")) {
+            sql.setString(1, ownerId);
+            try (var rows = sql.executeQuery()) {
+                while (rows.next()) documents.add(decodeConsole(rows.getString(1), rows.getBytes(2), rows.getLong(3), rows.getLong(4)));
+            }
+        }
+        return java.util.List.copyOf(documents);
+    }
+
+    public SavedConsole savedConsole(String id) {
+        SavedConsole.validId(id);
+        return groupTransaction(connection -> {
+            SavedConsole document = findConsole(connection, id);
+            if (document == null) throw new SavedConsole.NotFound();
+            return document;
+        });
+    }
+
+    public SavedConsole saveConsole(String id, String name, String sql, String connectionId, long expectedRevision) {
+        SavedConsole.validId(id);
+        if (expectedRevision < 0 || expectedRevision >= SavedConsole.MAX_REVISION) throw new IllegalArgumentException();
+        SavedConsole candidate = new SavedConsole(id, name, sql, connectionId, expectedRevision + 1, System.currentTimeMillis());
+        return groupTransaction(connection -> {
+            SavedConsole current = findConsole(connection, id);
+            if (current == null && expectedRevision != 0) throw new SavedConsole.NotFound();
+            if (current != null && current.revision() != expectedRevision) throw new SavedConsole.Conflict();
+            if (connectionId != null) requireGroupTarget(connection, "connections", connectionId);
+            if (current == null) {
+                try (var query = connection.prepareStatement("SELECT count(*) FROM saved_consoles WHERE owner_id=?")) {
+                    query.setString(1, ownerId);
+                    try (var rows = query.executeQuery()) { if (rows.next() && rows.getInt(1) >= 100) throw new IllegalArgumentException("Maksimal 100 console tersimpan."); }
+                }
+            }
+            writeConsole(connection, candidate);
+            return candidate;
+        });
+    }
+
+    public void deleteSavedConsole(String id, long expectedRevision) {
+        SavedConsole.validId(id);
+        if (expectedRevision < 1 || expectedRevision > SavedConsole.MAX_REVISION) throw new IllegalArgumentException();
+        groupTransaction(connection -> {
+            SavedConsole current = findConsole(connection, id);
+            if (current == null) throw new SavedConsole.NotFound();
+            if (current.revision() != expectedRevision) throw new SavedConsole.Conflict();
+            try (var sql = connection.prepareStatement("DELETE FROM saved_consoles WHERE owner_id=? AND id=?")) {
+                sql.setString(1, ownerId); sql.setString(2, id); sql.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    private SavedConsole findConsole(Connection connection, String id) throws Exception {
+        try (var sql = connection.prepareStatement("SELECT payload,revision,updated_at FROM saved_consoles WHERE owner_id=? AND id=?")) {
+            sql.setString(1, ownerId); sql.setString(2, id);
+            try (var rows = sql.executeQuery()) { return rows.next() ? decodeConsole(id, rows.getBytes(1), rows.getLong(2), rows.getLong(3)) : null; }
+        }
+    }
+
+    private String consoleAad(String id) { return ownerId + "\0saved-console\0" + id; }
+    private SavedConsole decodeConsole(String id, byte[] payload, long revision, long updatedAt) throws Exception {
+        SavedConsole document = SavedConsole.fromJson(decrypt(consoleAad(id), payload));
+        if (!document.id().equals(id) || document.revision() != revision || document.updatedAt() != updatedAt) throw new StoreException();
+        return document;
+    }
+    private void writeConsole(Connection connection, SavedConsole document) throws Exception {
+        try (var sql = connection.prepareStatement("INSERT INTO saved_consoles(owner_id,id,payload,revision,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(owner_id,id) DO UPDATE SET payload=excluded.payload,revision=excluded.revision,updated_at=excluded.updated_at")) {
+            sql.setString(1, ownerId); sql.setString(2, document.id()); sql.setBytes(3, encrypt(consoleAad(document.id()), document.toJson()));
+            sql.setLong(4, document.revision()); sql.setLong(5, document.updatedAt()); sql.executeUpdate();
+        }
     }
 
     public boolean canWrite(String id) {
@@ -231,7 +315,7 @@ public final class ConnectionStore {
             transaction.execute("BEGIN IMMEDIATE");
             try { T result = work.run(connection); transaction.execute("COMMIT"); return result; }
             catch (Exception failure) { transaction.execute("ROLLBACK"); throw failure; }
-        } catch (ConnectionRegistry.UnknownConnectionException | IllegalArgumentException expected) { throw expected; }
+        } catch (ConnectionRegistry.UnknownConnectionException | SavedConsole.NotFound | SavedConsole.Conflict | IllegalArgumentException expected) { throw expected; }
         catch (Exception failure) { throw new StoreException(); }
     }
 

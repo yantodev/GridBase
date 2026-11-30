@@ -5,7 +5,7 @@ const fs = require('node:fs');
 
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
 function page(script, session = {authenticated: true, configured: true, user: {id: '1001', login: 'fixture-user'}}) {
-  const nodes = new Map(), events = {}, redirects = [], requests = [], scripts = [], reloads = [];
+  const nodes = new Map(), events = {}, redirects = [], requests = [], scripts = [], reloads = [], invalidations=[];
   let reply = async () => ({ok: true, status: 200, json: async () => session});
   function node(selector) {
     if (!nodes.has(selector)) nodes.set(selector, {hidden: selector === '#login-message', open: false, disabled: false, textContent: '', attributes: {href: '/auth/github'},
@@ -17,10 +17,10 @@ function page(script, session = {authenticated: true, configured: true, user: {i
   }
   const fetch = async (...args) => { requests.push(args); return reply(...args); };
   const document = {querySelector: node, querySelectorAll: () => [node('#connection-dialog')], visibilityState: 'visible', body: {append: script => scripts.push(script)}, createElement: tag => ({tagName: tag}), addEventListener(name, handler) { events[name] = handler; }};
-  const window = {fetch, location: {search: '', replace: value => redirects.push(value), reload: () => reloads.push(true)}, addEventListener(name, handler) { events[name] = handler; }};
-  const context = vm.createContext({window, document, fetch, URLSearchParams, Headers});
+  const window = {fetch, dispatchEvent:event=>invalidations.push(event.type), location: {search: '', replace: value => redirects.push(value), reload: () => reloads.push(true)}, addEventListener(name, handler) { events[name] = handler; }};
+  const context = vm.createContext({window, document, fetch, URLSearchParams, Headers, Event});
   vm.runInContext(fs.readFileSync('public/' + script, 'utf8'), context);
-  return {window, document, node, events, redirects, requests, scripts, reloads, reply: handler => { reply = handler; }};
+  return {window, document, node, events, redirects, requests, scripts, reloads,invalidations, reply: handler => { reply = handler; }};
 }
 
 test('frontend shows verified identity and redirects expired API sessions to login', async () => {
@@ -30,6 +30,7 @@ test('frontend shows verified identity and redirects expired API sessions to log
   app.reply(async () => ({ok: false, status: 401}));
   assert.equal((await app.window.fetch('/api/query')).status, 401);
   assert.equal(app.node('#app').hidden, true);
+  assert.ok(app.invalidations.includes('gridbase:session-invalidated'));
   assert.equal(app.redirects.at(-1), '/login?error=session_expired');
 });
 

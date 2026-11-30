@@ -14,7 +14,7 @@ import java.util.UUID;
 
 /** Operational metadata and submitted query SQL. No connection credentials or results. */
 final class AuditStore {
-    static final Set<String> ACTIONS = Set.of("auth.start", "auth.login", "auth.logout", "connection.list", "connection.save", "connection.test", "connection.connect", "connection.details", "connection.disconnect", "connection.delete", "connection.group", "group.list", "group.create", "group.rename", "group.delete", "query.execute", "metadata.databases", "metadata.namespaces", "metadata.tables", "metadata.columns", "result.export_requested", "mcp.connections", "token.create", "token.revoke");
+    static final Set<String> ACTIONS = Set.of("auth.start", "auth.login", "auth.logout", "connection.list", "connection.save", "connection.test", "connection.connect", "connection.details", "connection.disconnect", "connection.delete", "connection.group", "group.list", "group.create", "group.rename", "group.delete", "console.list", "console.read", "console.save", "console.delete", "query.execute", "metadata.databases", "metadata.namespaces", "metadata.tables", "metadata.columns", "result.export_requested", "mcp.connections", "token.create", "token.revoke");
     private static final Set<String> MCP_ACTIONS = Set.of("mcp.connections", "query.execute", "metadata.databases", "metadata.namespaces", "metadata.tables", "metadata.columns");
     static final Set<String> OPERATIONS = Set.of("SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "CREATE", "INSERT", "UPDATE", "DELETE", "MERGE", "ALTER", "DROP", "TRUNCATE");
     private static final Set<String> OUTCOMES = Set.of("pending", "success", "failure", "denied");
@@ -162,7 +162,7 @@ final class AuditStore {
         if (event.connectionId != null && !event.connectionId.matches("[a-zA-Z0-9_-]{1,100}")) throw new IllegalArgumentException("Invalid connection reference");
         if (event.sqlOperation != null && !OPERATIONS.contains(event.sqlOperation) || event.sqlHash != null && !event.sqlHash.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid SQL metadata");
         if (event.sqlText != null && !event.action.equals("query.execute")) throw new IllegalArgumentException("SQL text requires query activity");
-        if (event.queryRequestId != null && !event.queryRequestId.matches("[0-9a-f-]{36}") || event.exportFormat != null && !Set.of("csv", "json").contains(event.exportFormat)) throw new IllegalArgumentException("Invalid export metadata");
+        if (event.queryRequestId != null && !event.queryRequestId.matches("[0-9a-f-]{36}") || event.exportFormat != null && !Set.of("csv", "json", "tsv").contains(event.exportFormat)) throw new IllegalArgumentException("Invalid export metadata");
         if (event.returnedRows != null && event.returnedRows < 0 || event.affectedRows != null && event.affectedRows < 0) throw new IllegalArgumentException("Invalid row count");
         if (event.code != null && !(event.code.equals("OK") || event.code.matches("HTTP_[345][0-9]{2}") || Set.of("AUTH_INVALID_STATE", "AUTH_FAILED", "AUTH_DENIED", "AUTH_NOT_ALLOWED", "AUTH_BUSY", "AUTH_NOT_CONFIGURED").contains(event.code))) throw new IllegalArgumentException("Invalid safe outcome code");
     }

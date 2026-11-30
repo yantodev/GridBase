@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: GridBase API
-  version: 1.5.0
+  version: 1.6.0
   description: >-
     Java JDBC APIs for Spark Thrift/Hive, PostgreSQL and MySQL. Browser database
     and token-management APIs require the verified GitHub session cookie; /mcp
@@ -205,6 +205,84 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
+  /api/saved-consoles:
+    parameters:
+      - $ref: '#/components/parameters/ExpectedAccount'
+    get:
+      summary: List owned saved-console metadata without SQL
+      description: At most 100 encrypted documents per account. Local engine capability also supported; MCP bearer never authorizes this API.
+      responses:
+        '200':
+          description: Owned metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  consoles: { type: array, items: { $ref: '#/components/schemas/SavedConsoleSummary' } }
+        '401': { description: Authentication required }
+        '503': { description: Storage or durable audit unavailable }
+  /api/saved-consoles/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ExpectedAccount'
+      - { in: path, name: id, required: true, schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,100}$' } }
+    get:
+      summary: Read an owned saved console including SQL
+      responses:
+        '200':
+          description: Private document; no-store
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SavedConsole' }
+        '404': { description: Unknown document in this account }
+        '503': { description: Storage or durable audit unavailable }
+    put:
+      summary: Create or update one caller-ID document with optimistic revision
+      description: Strict JSON without duplicate or unknown fields. Revision 0 creates only; positive revision updates only. Audited without saved SQL. Connection reference must be owned; null explicitly unbinds. Connection deletion detaches references and increments revisions transactionally. Reconcile a lost response by reading this exact ID before retrying. Maximum body 64 KiB.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, sql, connectionId, expectedRevision]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80, description: Trimmed UTF-16 name; no control characters }
+                sql: { type: string, maxLength: 20000 }
+                connectionId: { type: string, nullable: true, pattern: '^[a-zA-Z0-9_-]{1,100}$' }
+                expectedRevision: { type: integer, minimum: 0, maximum: 9007199254740989 }
+      responses:
+        '200':
+          description: Saved snapshot; final audit warning may be incomplete
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  console: { $ref: '#/components/schemas/SavedConsole' }
+        '400': { description: Invalid document or capacity exceeded }
+        '404': { description: Unknown owned console or connection }
+        '412': { description: Revision conflict; keep local SQL }
+        '503': { description: Storage or durable audit unavailable }
+    delete:
+      summary: Delete an owned saved console at its current revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 1, maximum: 9007199254740990 }
+      responses:
+        '200': { description: Deleted; open client drafts are not removed }
+        '404': { description: Unknown owned console }
+        '412': { description: Revision conflict }
+        '503': { description: Storage or durable audit unavailable }
   /api/connection-groups:
     parameters:
       - $ref: '#/components/parameters/ExpectedAccount'
@@ -432,7 +510,7 @@ paths:
         '409': { description: 'Session account differs from X-GridBase-Account. Reload before retrying.' }
         '404': { description: Unknown connection ID; no fallback to another connection }
         '200':
-          description: Query result
+          description: Query result; optional expectedGeneration pins the immutable service at capture
           headers:
             X-Request-ID: { $ref: '#/components/headers/RequestId' }
             X-GridBase-Audit-Warning: { $ref: '#/components/headers/AuditWarning' }
@@ -636,7 +714,7 @@ paths:
               required: [queryRequestId, format, rowCount]
               properties:
                 queryRequestId: { type: string, format: uuid }
-                format: { type: string, enum: [csv, json] }
+                format: { type: string, enum: [csv, json, tsv] }
                 rowCount: { type: integer, format: int64, minimum: 0, description: Cannot exceed query returnedRows }
       responses:
         '200':
@@ -696,6 +774,22 @@ components:
       description: Nonblank identifier without control characters. Backticks are escaped by the server.
       schema: { type: string, minLength: 1, maxLength: 256 }
   schemas:
+    SavedConsoleSummary:
+      type: object
+      required: [id, name, connectionId, revision, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        connectionId: { type: string, nullable: true }
+        revision: { type: integer, minimum: 1 }
+        updatedAt: { type: integer, format: int64, description: Unix epoch milliseconds }
+    SavedConsole:
+      allOf:
+        - $ref: '#/components/schemas/SavedConsoleSummary'
+        - type: object
+          required: [sql]
+          properties:
+            sql: { type: string, maxLength: 20000 }
     ConnectionGroup:
       type: object
       required: [id, name]
@@ -744,7 +838,7 @@ components:
               readOnly: { type: boolean, description: Issuance-time policy ceiling; never silently upgraded }
     ActivityAction:
       type: string
-      enum: [auth.start, auth.login, auth.logout, connection.list, connection.save, connection.test, connection.connect, connection.details, connection.disconnect, connection.delete, query.execute, metadata.databases, metadata.namespaces, metadata.tables, metadata.columns, result.export_requested, mcp.connections, token.create, token.revoke]
+      enum: [auth.start, auth.login, auth.logout, connection.list, connection.save, connection.test, connection.connect, connection.details, connection.disconnect, connection.delete, connection.group, group.list, group.create, group.rename, group.delete, console.list, console.read, console.save, console.delete, query.execute, metadata.databases, metadata.namespaces, metadata.tables, metadata.columns, result.export_requested, mcp.connections, token.create, token.revoke]
     ActivityEvent:
       type: object
       description: Append-only activity, independent of current connection profiles. Query activity includes submitted SQL text, which may contain sensitive literals and is visible only to its owner or audit admins. Pending means the outcome was not recorded, including process crashes or completion storage failures; SQL text does not prove execution succeeded.
@@ -763,7 +857,7 @@ components:
         sqlHash: { type: string, nullable: true, description: SHA-256 fingerprint of submitted SQL }
         sqlText: { type: string, nullable: true, description: Submitted SQL for query.execute only; null for historical records and other actions. Includes literals and comments; not redacted. }
         queryRequestId: { type: string, nullable: true }
-        exportFormat: { type: string, nullable: true, enum: [csv, json] }
+        exportFormat: { type: string, nullable: true, enum: [csv, json, tsv] }
         returnedRows: { type: integer, format: int64, nullable: true, minimum: 0 }
         affectedRows: { type: integer, format: int64, nullable: true, minimum: 0 }
         startedAt: { type: string, format: date-time }
@@ -782,6 +876,7 @@ components:
         label: { type: string }
         target: { type: string, description: Redacted JDBC target without credentials }
         connected: { type: boolean }
+        generation: { type: string, format: uuid, description: Non-secret saved-profile generation used for pinned queries }
         mcpReadOnly: { type: boolean, default: false }
     ConnectionDetails:
       allOf:
@@ -795,6 +890,7 @@ components:
       required: [sql]
       properties:
         connectionId: { type: string, description: Stable connection ID. Unknown IDs return 404. }
+        expectedGeneration: { type: string, format: uuid, description: Optional legacy-compatible pin; requires explicit connectionId. Mismatch returns 412 before JDBC. Browser scripts pin one generation for all statements. }
         sql:
           type: string
           maxLength: 20000

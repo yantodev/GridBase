@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const C = require('../public/workbench-core');
 function setup({configured=true,offline=false,storage=new Map(),connections,groups=[],memberships=[],accountId='1001',auditAdmin=false,confirm=()=>true}={}) {
-  let sources=(connections || (configured ? [{id:'default',name:'Spark Thrift / Hive',type:'hive'}] : [])).map(item=>({connected:true,...item}));
+  let sources=(connections || (configured ? [{id:'default',name:'Spark Thrift / Hive',type:'hive'}] : [])).map(item=>({connected:true,generation:'11111111-1111-4111-8111-111111111111',...item}));
   const settings=new Map(sources.map(item=>[item.id,{...item,host:'fixture',port:item.type==='mysql'?'3306':'5432',database:'app',username:'fixture',password:'saved-secret',jdbcUrl:item.type==='hive'?'jdbc:hive2://fixture/app;token=saved-token':`jdbc:${item.type}://fixture/app`}]));
   let organization={groups:groups.map(g=>({...g})),memberships:memberships.map(m=>({...m}))},groupResponse=null;
   let document;
@@ -48,13 +48,23 @@ function setup({configured=true,offline=false,storage=new Map(),connections,grou
   nodes.get('#run-query').append(new Element('span'));
   const workspace=new Element();nodes.set('.workbench',workspace);
   document={body:new Element('body'),activeElement:null,querySelector(selector){const found=nodes.get(selector)||[...nodes.values()].flatMap(n=>n.querySelectorAll('*')).find(n=>selector==='#'+n.id);assert.ok(found,'Unknown DOM selector: '+selector);return found;},createElement:tag=>new Element(tag),createElementNS:(ns,tag)=>new Element(tag),addEventListener(){}};
-  let queryResponse=null, connectResponse=null, metadataResponse=null, detailsResponse=null, activityResponse=null, exportResponse=null, auditWarning=false;
+  let queryResponse=null, connectResponse=null, metadataResponse=null, detailsResponse=null, activityResponse=null, exportResponse=null, savedResponse=null, auditWarning=false;
+  const documents=new Map();
   const requests=[],confirmations=[];
   const fixture=(count=23)=>({requestId:'11111111-1111-4111-8111-111111111111',columns:['id','name'],rows:Array.from({length:count},(_,i)=>({id:String(i+1),name:i===0?null:'row '+(i+1)})),rowCount:count,durationMs:12,truncated:false,updateCount:null});
   const context=vm.createContext({document,window:{WorkbenchCore:C,GridBaseSession:{user:{id:accountId,login:'fixture-user'},capabilities:{auditAdmin}},localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},matchMedia:()=>({matches:false,addEventListener(){}}),clearTimeout(){},setTimeout(){},addEventListener(){},confirm:message=>{confirmations.push(message);return confirm(message);}},fetch:async(url,options)=>{
     requests.push({url,options});if(offline)throw new Error('offline');
     let data;
-    if(url==='/api/activity/exports')data=exportResponse?await exportResponse:{ok:true,requestId:'export-id'};
+    if(url.startsWith('/api/saved-consoles')) {
+      if(savedResponse)return await savedResponse(url,options,documents);
+      const id=url.split('/').at(-1),body=options?.body?JSON.parse(options.body):null;
+      if(options.method==='PUT'){const old=documents.get(id);if((old?.revision||0)!==body.expectedRevision)return {ok:false,status:412,json:async()=>({error:'Conflict'})};const doc={id,...body,revision:body.expectedRevision+1,updatedAt:1};documents.set(id,doc);data={ok:true,console:doc};}
+      else if(options.method==='DELETE'){documents.delete(id);data={ok:true};}
+      else if(url==='/api/saved-consoles')data={consoles:[...documents.values()].map(({sql,...summary})=>summary)};
+      else if(documents.has(id))data=documents.get(id);
+      else return {ok:false,status:404,json:async()=>({error:'Not found'})};
+    }
+    else if(url==='/api/activity/exports')data=exportResponse?await exportResponse:{ok:true,requestId:'export-id'};
     else if(url==='/api/activity/users')data={users:[{id:'2002',login:'bob'}]};
     else if(url.startsWith('/api/activity'))data=activityResponse?await activityResponse(url):{events:[],nextCursor:null,isAdmin:auditAdmin};
     else if(url==='/api/health')data={configured,target:'fixture.example'};
@@ -74,7 +84,7 @@ function setup({configured=true,offline=false,storage=new Map(),connections,grou
     else if(url==='/api/connections' && options?.method!=='POST')data={connections:sources,defaultConnectionId:sources.find(item=>item.connected)?.id || null};
     else if(url==='/api/connections/connect' || url==='/api/connections' && options?.method==='POST') {
       if(connectResponse)await connectResponse;
-      const payload=JSON.parse(options.body),connection={id:payload.connectionId || 'added-'+sources.length,name:payload.name,type:payload.type,connected:url.endsWith('/connect')};
+      const payload=JSON.parse(options.body),connection={id:payload.connectionId || 'added-'+sources.length,name:payload.name,type:payload.type,generation:'11111111-1111-4111-8111-111111111111',connected:url.endsWith('/connect')};
       settings.set(connection.id,{...payload,id:connection.id});
       sources=sources.filter(item=>item.id!==connection.id).concat(connection);data={ok:true,connection};
     }
@@ -93,11 +103,87 @@ function setup({configured=true,offline=false,storage=new Map(),connections,grou
     return {ok:true,headers:{get:name=>url==='/api/query'&&auditWarning&&name==='X-GridBase-Audit-Warning'?'incomplete':null},json:async()=>data};
   },structuredClone,Event:class {constructor(type){this.type=type;}},Blob,URL,URLSearchParams});
   if(fs.existsSync('public/activity.js'))vm.runInContext(fs.readFileSync('public/activity.js','utf8'),context);
+  context.TextEncoder=TextEncoder;context.WorkbenchCore=C;context.window.GridBaseScripts=require('../public/script-execution');
+  context.window.crypto=require('node:crypto').webcrypto;
+  if(fs.existsSync('public/saved-consoles.js'))vm.runInContext(fs.readFileSync('public/saved-consoles.js','utf8'),context);
+  context.window.GridBaseSavedConsoles=context.GridBaseSavedConsoles;
+  const copied=[];context.navigator={clipboard:{writeText:async text=>copied.push(text)}};
+  if(fs.existsSync('public/result-clipboard.js'))vm.runInContext(fs.readFileSync('public/result-clipboard.js','utf8'),context);
+  context.window.GridBaseResultClipboard=context.GridBaseResultClipboard;
   vm.runInContext(fs.readFileSync('public/app.js','utf8'),context);
-  return {context,nodes,storage,requests,confirmations,fixture,settings,setOrganization:value=>{organization=structuredClone(value);},setGroups:value=>{groupResponse=value;},setActivity:value=>{activityResponse=value;},setExport:value=>{exportResponse=value;},setAuditWarning:value=>{auditWarning=value;},setDetails:value=>{detailsResponse=value;},setQuery:value=>{queryResponse=value;},setConnect:value=>{connectResponse=value;},setMetadata:value=>{metadataResponse=value;},get:id=>nodes.get('#'+id),read:code=>vm.runInContext(code,context)};
+  return {context,nodes,storage,requests,confirmations,fixture,settings,documents,copied,setSaved:value=>savedResponse=value,setOrganization:value=>{organization=structuredClone(value);},setGroups:value=>{groupResponse=value;},setActivity:value=>{activityResponse=value;},setExport:value=>{exportResponse=value;},setAuditWarning:value=>{auditWarning=value;},setDetails:value=>{detailsResponse=value;},setQuery:value=>{queryResponse=value;},setConnect:value=>{connectResponse=value;},setMetadata:value=>{metadataResponse=value;},get:id=>nodes.get('#'+id),read:code=>vm.runInContext(code,context)};
 }
 const flush=async()=>{for(let i=0;i<4;i++)await new Promise(setImmediate);};
+test('unsupported selected script sends no query and asks no mutation confirmation',async()=>{
+  const app=setup();await flush();const e=app.get('sql-editor');e.value='UPDATE fixture SET x=1; BEGIN; UPDATE fixture SET x=2;';e.setSelectionRange(0,e.value.length);await app.context.runQuery();assert.equal(app.requests.filter(r=>r.url==='/api/query').length,0);assert.equal(app.confirmations.length,0);assert.match(app.get('toast').textContent,/unsupported/i);
+});
+test('MySQL selected user variables still confirm the enclosed DELETE',async()=>{
+  const app=setup({connections:[{id:'my',name:'MySQL',type:'mysql'}],confirm:()=>false});await flush();const e=app.get('sql-editor');e.value='SELECT @$$; DELETE FROM fixture; SELECT @$$;';e.setSelectionRange(0,e.value.length);await app.context.runQuery();assert.equal(app.confirmations.length,1);assert.match(app.confirmations[0],/DELETE FROM fixture/);assert.equal(app.requests.filter(r=>r.url==='/api/query').length,0);
+});
+test('uncertain saved create survives reload and its originating tab cannot close',async()=>{
+  const storage=new Map(),app=setup({storage});await flush();
+  app.setSaved(async(url,options,docs)=>{if(options.method==='PUT'){const id=url.split('/').at(-1),body=JSON.parse(options.body);docs.set(id,{id,...body,revision:1,updatedAt:1});throw new Error('lost response');}throw new Error('GET unavailable');});
+  await app.get('save-console').click();await app.get('saved-form').emit('submit');const id=app.requests.find(r=>r.options?.method==='PUT').url.split('/').at(-1),tabId=app.read('active().id');await app.get('saved-cancel').click();app.context.closeTab(tabId);assert.equal(app.read('active().id'),tabId);assert.match(app.get('toast').textContent,/reconcile/i);
+  const next=setup({storage});await flush();for(const [key,value]of app.documents)next.documents.set(key,value);await next.get('save-console').click();await next.get('saved-form').emit('submit');assert.equal(next.read('active().savedConsoleId'),id);assert.equal(next.requests.filter(r=>r.options?.method==='PUT').length,0);assert.equal(next.documents.size,1);
+});
+test('reload blocks another tab save until the original uncertain intent is reconciled',async()=>{
+  const storage=new Map(),app=setup({storage});await flush();app.setSaved(async()=>{throw new Error('unavailable');});await app.get('save-console').click();await app.get('saved-form').emit('submit');await app.get('saved-cancel').click();app.context.addConsole('SELECT 2','Other');
+  const next=setup({storage});await flush();await next.get('save-console').click();assert.match(next.get('toast').textContent,/reconcile/i);assert.equal(next.requests.filter(r=>r.url.startsWith('/api/saved-consoles')&&r.options?.method==='PUT').length,0);
+});
+test('uncertain Save as new preserves the new ID and create revision after reload and exact-ID 404',async()=>{
+  const storage=new Map(),app=setup({storage});await flush();await app.get('save-console').click();await app.get('saved-form').emit('submit');const original=app.read('active().savedConsoleId');app.documents.get(original).revision=2;await app.get('save-console').click();await app.get('saved-form').emit('submit');
+  app.setSaved(async()=>{throw new Error('unavailable');});await app.get('saved-as-new').click();const wanted=app.requests.findLast(r=>r.options?.method==='PUT').url;assert.notEqual(wanted.split('/').at(-1),original);
+  const next=setup({storage});await flush();for(const [key,value]of app.documents)next.documents.set(key,value);await next.get('save-console').click();await next.get('saved-form').emit('submit');await next.get('saved-cancel').click();await next.get('save-console').click();await next.get('saved-form').emit('submit');const retry=next.requests.findLast(r=>r.options?.method==='PUT');assert.equal(retry.url,wanted);assert.equal(JSON.parse(retry.options.body).expectedRevision,0);
+});
+test('save intent storage failure prevents sending any PUT',async()=>{
+  const app=setup();await flush();await app.get('save-console').click();app.context.window.localStorage.setItem=()=>{throw new Error('draft storage unavailable');};await app.get('saved-form').emit('submit');assert.equal(app.requests.filter(r=>r.options?.method==='PUT').length,0);assert.match(app.get('saved-status').textContent,/storage unavailable/);
+});
+test('Save as new exact-ID 404 permits retry in the same dialog only at its new create ID',async()=>{
+  const app=setup();await flush();await app.get('save-console').click();await app.get('saved-form').emit('submit');const old=app.read('active().savedConsoleId');app.documents.get(old).revision=2;await app.get('save-console').click();await app.get('saved-form').emit('submit');
+  app.setSaved(async(url,options)=>{if(options.method==='PUT')throw new Error('response lost');return {ok:false,status:404,json:async()=>({error:'Not found'})};});await app.get('saved-as-new').click();const wanted=app.requests.findLast(r=>r.options?.method==='PUT').url,count=app.requests.filter(r=>r.options?.method==='PUT').length;app.setSaved(null);await app.get('saved-form').emit('submit');const retry=app.requests.findLast(r=>r.options?.method==='PUT');assert.equal(app.requests.filter(r=>r.options?.method==='PUT').length,count+1);assert.equal(retry.url,wanted);assert.equal(JSON.parse(retry.options.body).expectedRevision,0);assert.equal(app.documents.has(wanted.split('/').at(-1)),true);
+});
+test('selected script confirms once, submits statements sequentially and selects each retained result',async()=>{
+  const app=setup();await flush();const editor=app.get('sql-editor');editor.value='SELECT 1; UPDATE fixture SET x=2;';editor.setSelectionRange(0,editor.value.length);
+  await app.context.runQuery();assert.equal(app.confirmations.length,1);assert.equal(app.requests.filter(r=>r.url==='/api/query').length,2);assert.equal(app.read('active().executions.length'),2);
+  assert.ok(app.requests.filter(r=>r.url==='/api/query').every(r=>JSON.parse(r.options.body).expectedGeneration));
+  app.get('statement-select').value='0';await app.get('statement-select').emit('change');assert.equal(app.read('active().executionIndex'),0);
+});
+test('save console persists SQL without execution and reopen focuses a dirty existing tab',async()=>{
+  const app=setup();await flush();await app.get('save-console').click();app.get('saved-name').value='Report';await app.get('saved-form').emit('submit');
+  assert.equal(app.documents.size,1);assert.equal(app.read('active().savedRevision'),1);assert.equal(app.requests.filter(r=>r.url==='/api/query').length,0);
+  const editor=app.get('sql-editor');editor.value='SELECT local_edit';await editor.emit('input');assert.equal(app.read('C.savedDirty(active())'),true);
+  await app.get('saved-consoles').click();await app.get('saved-list').querySelectorAll('button').find(b=>b.textContent==='Open').click();assert.equal(editor.value,'SELECT local_edit');
+  app.context.persistDrafts();const drafts=C.restoreDrafts(app.storage.get('thrift-query-workbench:drafts:v1:github:1001'));assert.equal(drafts.tabs[0].savedRevision,1);
+});
+test('save response lost reconciles exact ID and never duplicates or acknowledges newer local SQL',async()=>{
+  const app=setup();await flush();let release;
+  app.setSaved(async(url,options,docs)=>{const id=url.split('/').at(-1);if(options.method==='PUT'){const body=JSON.parse(options.body);docs.set(id,{id,...body,revision:1,updatedAt:1});return new Promise((r,j)=>{release=()=>j(new Error('lost'));});}return {ok:true,json:async()=>docs.get(id)};});
+  await app.get('save-console').click();app.get('saved-name').value='Report';const pending=app.get('saved-form').emit('submit');await flush();app.get('sql-editor').value='SELECT newer';await app.get('sql-editor').emit('input');release();await pending;
+  assert.equal(app.documents.size,1);assert.equal(app.read('active().savedRevision'),1);assert.equal(app.read('C.savedDirty(active())'),true);assert.equal(app.get('sql-editor').value,'SELECT newer');
+  assert.equal(app.requests.filter(r=>r.options?.method==='PUT').length,1);
+});
+test('conflicting save preserves SQL and Save as new creates a distinct document',async()=>{
+  const app=setup();await flush();await app.get('save-console').click();app.get('saved-name').value='Report';await app.get('saved-form').emit('submit');
+  const id=app.read('active().savedConsoleId');app.documents.get(id).revision=2;app.documents.get(id).sql='SELECT server';
+  app.get('sql-editor').value='SELECT local';await app.get('sql-editor').emit('input');await app.get('save-console').click();await app.get('saved-form').emit('submit');
+  assert.match(app.get('saved-status').textContent,/Conflict/);assert.equal(app.get('sql-editor').value,'SELECT local');await app.get('saved-as-new').click();assert.equal(app.documents.size,2);assert.notEqual(app.read('active().savedConsoleId'),id);assert.equal(app.read('C.savedDirty(active())'),false);
+});
+test('closing an uncertain save and reopening retains its caller ID after reconciliation finds no document',async()=>{
+  const app=setup();await flush();let fail=true;
+  app.setSaved(async(url,options)=>{if(options.method==='PUT'&&fail)throw new Error('lost');return {ok:false,status:404,json:async()=>({error:'Not found'})};});
+  await app.get('save-console').click();await app.get('saved-form').emit('submit');const first=app.requests.find(r=>r.options?.method==='PUT').url;
+  await app.get('saved-cancel').click();app.setSaved(null);await app.get('save-console').click();await app.get('saved-form').emit('submit');assert.equal(app.requests.findLast(r=>r.options?.method==='PUT').url,first);
+});
+test('saved open response ignored when its dialog is dismissed',async()=>{
+  const app=setup();await flush();await app.get('save-console').click();await app.get('saved-form').emit('submit');await app.get('saved-consoles').click();let release;
+  app.setSaved(async()=>new Promise(r=>{release=()=>r({ok:true,json:async()=>({...app.documents.values().next().value,id:'another'})});}));
+  const pending=app.get('saved-list').querySelectorAll('button').find(b=>b.textContent==='Open').click();await flush();await app.get('saved-list-dialog').emit('cancel');release();await pending;assert.equal(app.read('state.tabs.length'),1);
+});
 function groupSection(app,id) { return app.get('schema-list').querySelectorAll('section').find(n=>n.dataset.groupId===id); }
+test('result copy buttons audit selected result and do not expose row values in audit',async()=>{
+  const app=setup();await flush();await app.context.runQuery('SELECT 1');await app.get('copy-row').click();
+  assert.deepEqual(app.copied,['1\tNULL']);const request=app.requests.findLast(r=>r.url==='/api/activity/exports');assert.equal(JSON.parse(request.options.body).format,'tsv');assert.equal(JSON.parse(request.options.body).rowCount,1);assert.doesNotMatch(request.options.body,/NULL/);
+});
 function labelled(root,label) { return root.querySelectorAll('button').find(n=>n.getAttribute('aria-label')===label); }
 function sourceName(app,id) { return app.get('schema-list').querySelectorAll('button').find(n=>n.dataset.focus==='source:'+id); }
 test('sidebar omits connection captions and exposes each source status without relying on color',async()=>{
@@ -359,7 +445,7 @@ test('confirmation precedes execution and sends exactly the selected mutation to
   editor.setSelectionRange(editor.value.indexOf('UPDATE'),editor.value.indexOf('\nDELETE'));
   await app.get('run-query').click();
   assert.equal(app.confirmations.length,1);assert.match(app.confirmations[0],/UPDATE/);assert.doesNotMatch(app.confirmations[0],/DELETE FROM/);
-  assert.deepEqual(JSON.parse(app.requests.findLast(r=>r.url==='/api/query').options.body),{sql:'UPDATE fixture SET id=2;',connectionId:'default'});
+  assert.deepEqual(JSON.parse(app.requests.findLast(r=>r.url==='/api/query').options.body),{sql:'UPDATE fixture SET id=2;',connectionId:'default',expectedGeneration:'11111111-1111-4111-8111-111111111111'});
 });
 
 test('keyboard execution confirms mutating CTEs but not an unrelated current SELECT',async()=>{

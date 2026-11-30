@@ -15,12 +15,14 @@
   }
   function requireLogin() {
     invalid = true;
+    window.dispatchEvent(new Event('gridbase:session-invalidated'));
     conceal();
     window.location.replace('/login?error=session_expired');
   }
   function accountChanged() {
     if (invalid) return;
     invalid = true;
+    window.dispatchEvent(new Event('gridbase:session-invalidated'));
     conceal();
     window.location.reload();
   }
@@ -76,6 +78,7 @@
       const response = await window.fetch('/auth/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
       if (!response.ok && response.status !== 401) throw new Error('Logout failed');
       invalid = true;
+      window.dispatchEvent(new Event('gridbase:session-invalidated'));
       conceal();
       window.location.replace('/login');
     } catch {

@@ -101,6 +101,45 @@ Panduan konfigurasi client, batas SQL, deployment dan keamanan: [docs/MCP.md](./
 
 ## Konfigurasi koneksi
 
+### Workflow console dan copy result
+
+- Blok SQL lalu klik **Execute selection** atau **Ctrl/Cmd+Enter**. Tanpa seleksi,
+  hanya statement pada kursor dijalankan. Seleksi kosong/komentar tidak menjalankan
+  SQL di luarnya. Maksimal 20.000 karakter dan 50 statement dalam satu seleksi.
+- Semua UPDATE/DELETE dalam seleksi dikonfirmasi sekali, dengan SQL lengkap, sebelum
+  request pertama. Statement dikirim berurutan; kegagalan, hasil tidak valid, perubahan
+  profil koneksi, atau audit tidak lengkap menghentikan statement berikutnya tanpa retry.
+  Pilih hasil masing-masing statement lewat dropdown. Ini bukan transaksi/script session:
+  tiap query membuka sesi JDBC sendiri, dan write sebelumnya bisa sudah committed.
+- Browser menyematkan ID dan generation profil yang sama untuk seluruh run. Perubahan
+  profil di sesi lain ditolak dengan HTTP 412 sebelum JDBC berikutnya, bukan dialihkan
+  ke profil/default baru. Jangan mengulang write yang hasilnya tidak pasti.
+- **Save / Ctrl/Cmd+S** di editor menyimpan nama, SQL dan referensi koneksi per akun ke
+  server, terenkripsi dengan kunci penyimpanan yang sudah ada. Maksimal 100 console,
+  nama 1–80 karakter. **Saved consoles** membuka kembali tanpa mengeksekusi atau reconnect.
+  Menutup tab tidak menghapus salinan server; menghapus koneksi melepaskan referensinya,
+  bukan menghapus SQL. Tanda `*` berarti edit lokal belum tersimpan. Konflik revisi
+  mempertahankan SQL lokal; pilih **Open server copy** atau **Save as new**.
+  Save yang hasilnya belum pasti menyimpan intent/ID di draft akun sebelum request;
+  tab asal tidak bisa ditutup sampai rekonsiliasi. Setelah reload, kembali ke tab
+  tersebut dan pilih Save untuk membaca ID yang sama, bukan membuat dokumen duplikat.
+- Klik sel, **Shift+klik/Shift+panah** untuk range, panah untuk navigasi,
+  **Ctrl/Cmd+A** untuk halaman terlihat, **Ctrl/Cmd+C** atau **Copy** untuk TSV.
+  **Copy row**, **Copy with headers**, dan **Copy all filtered rows** tersedia.
+  NULL disalin sebagai `NULL`; satu sel mempertahankan teks aslinya. Gunakan paste
+  sebagai teks biasa di spreadsheet: formula tidak diubah otomatis.
+- Copy meminta audit berdasarkan request query dan jumlah baris sebelum clipboard;
+  nilai sel tidak masuk audit. Jika izin/aktivasi browser habis, gunakan tombol
+  **Copy prepared selection** dalam 60 detik untuk snapshot yang sama. Perubahan
+  seleksi/halaman/tab/session membatalkannya. Maksimal 8 MiB per copy; clipboard
+  memerlukan browser secure context dan izin yang sesuai.
+- Hasil hanya di memori, tidak disimpan dalam draft, saved console atau audit.
+  Retensi total hasil lintas tab dibatasi 32 MiB UTF-8 JSON setelah respons di-decode;
+  bukan batas transport/JDBC/heap. Respons tunggal besar masih dapat menghabiskan
+  memori sebelum pemeriksaan. Overflow menghentikan statement berikutnya dan melaporkan
+  bahwa statement terakhir sudah dieksekusi tetapi hasilnya tidak disimpan. Gunakan
+  **Clear results** untuk membebaskan retensi. Semantik SQL LIMIT tetap seperti semula.
+
 Klik **Add connection** di panel **Database sebelah kiri**. Pilih PostgreSQL, MySQL,
 atau Spark Thrift / Hive, isi detail koneksi, lalu gunakan **Save**, **Test connection**, atau **Connect**.
 Save menyimpan konfigurasi tanpa menghubungi database; Connect menguji dan menyimpan koneksi.
