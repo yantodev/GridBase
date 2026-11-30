@@ -19,6 +19,7 @@
     <symbol id="i-chevron" viewBox="0 0 20 20"><path d="m7 4 6 6-6 6"/></symbol>
     <symbol id="i-table" viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" rx="1"/><path d="M3 8h14M8 8v9M3 12.5h14"/></symbol>
     <symbol id="i-schema" viewBox="0 0 20 20"><path d="M3 6V3h5l2 3h7v11H3Z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 5V3h6l2 3h8v11H2Z"/></symbol>
     <symbol id="i-code" viewBox="0 0 20 20"><path d="m6 5-4 5 4 5m8-10 4 5-4 5M11 3 9 17"/></symbol>
     <symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5"/><path d="m12 12 5 5"/></symbol>
     <symbol id="i-panel" viewBox="0 0 20 20"><rect x="2.5" y="3" width="15" height="14" rx="1"/><path d="M8 3v14"/></symbol>
@@ -47,7 +48,7 @@
       <div id="database-view" class="sidebar-view">
         <div class="database-actions"><button id="add-connection" class="tool-button" type="button"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>Add connection</span></button><button id="manage-connections" class="icon-button" type="button" title="Manage connections" aria-label="Manage connections"><svg><use href="#i-settings"/></svg></button></div>
         <label class="search-field"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="object-filter" type="search" placeholder="Filter loaded objects" aria-label="Filter loaded database objects" autocomplete="off" /></label>
-        <div class="catalog-root"><strong>Data sources</strong><span id="schema-count"></span></div>
+        <div class="catalog-root"><strong>Data sources</strong><span id="schema-count"></span><button id="new-group" class="text-button" type="button">New group</button></div>
         <nav id="schema-list" class="schema-list" aria-label="Database objects" aria-busy="true"><p class="pane-note">Loading schemas…</p></nav>
       </div>
       <div id="history-view" class="sidebar-view" hidden><div class="history-heading"><span>Recent executions · <span id="history-count">0</span>/5</span><button id="clear-history" class="text-button" type="button">Clear</button></div><div id="history-list" class="history-list"></div></div>
@@ -132,6 +133,9 @@
       <div class="dialog-actions"><button id="disconnect-connection" class="tool-button" type="button" hidden>Disconnect</button><button id="test-connection" class="tool-button" type="button">Test connection</button><button id="cancel-connection" class="tool-button" type="button">Cancel</button><button id="save-connection" class="tool-button" type="button">Save</button><button id="connect-connection" class="primary-button" type="submit">Connect</button></div>
     </form>
   </dialog>
+  <dialog id="group-dialog" class="workbench-dialog" aria-labelledby="group-heading"><form id="group-form"><h2 id="group-heading">New group</h2><label for="group-name">Group name</label><input id="group-name" maxlength="80" required autocomplete="off" placeholder="Dev or Prod" /><p id="group-form-status" class="form-status" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="group-cancel" class="tool-button" type="button">Cancel</button><button id="group-save" class="primary-button" type="submit">Save</button></div></form></dialog>
+  <dialog id="group-delete-dialog" class="workbench-dialog" aria-labelledby="group-delete-heading"><h2 id="group-delete-heading">Delete group</h2><p id="group-delete-message" class="field-help"></p><p id="group-delete-status" class="form-status" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="group-delete-cancel" class="tool-button" type="button">Cancel</button><button id="group-delete-confirm" class="primary-button" type="button">Delete group</button></div></dialog>
+  <dialog id="move-group-dialog" class="workbench-dialog" aria-labelledby="move-group-heading"><form id="move-group-form"><h2 id="move-group-heading">Move connection</h2><label for="move-group-select">Destination group</label><select id="move-group-select"></select><p class="field-help">Only organization changes. Connection settings, active SQL consoles and MCP access stay unchanged.</p><p id="move-group-status" class="form-status" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="move-group-cancel" class="tool-button" type="button">Cancel</button><button id="move-group-save" class="primary-button" type="submit">Move</button></div></form></dialog>
   <dialog id="mcp-dialog" class="workbench-dialog mcp-dialog" aria-labelledby="mcp-heading">
     <header class="dialog-heading"><div><h2 id="mcp-heading">Settings / MCP</h2><p id="mcp-account" class="dialog-subtitle"></p></div><button id="mcp-close" class="icon-button" type="button" aria-label="Close account settings"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
     <p class="field-help">Tokens belong to your GitHub account and allow access only to explicitly selected saved connections, even when disconnected in the workbench. Disconnect does not revoke MCP access: revoke the token to stop access. To rotate or change permissions, create a replacement token and revoke the old one.</p>

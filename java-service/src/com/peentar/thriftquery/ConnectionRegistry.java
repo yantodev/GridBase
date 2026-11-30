@@ -149,6 +149,21 @@ public final class ConnectionRegistry {
     public synchronized String defaultId() { return defaultId; }
     public synchronized List<Entry> entries() { return List.copyOf(entries.values()); }
 
+    public synchronized ConnectionStore.GroupSnapshot groups() {
+        return store == null ? new ConnectionStore.GroupSnapshot(List.of(), Map.of()) : store.groups();
+    }
+    public synchronized ConnectionGroup createGroup(String name) { return groupStore().createGroup(name); }
+    public synchronized ConnectionGroup renameGroup(String id, String name) { return groupStore().renameGroup(id, name); }
+    public synchronized void deleteGroup(String id) { groupStore().deleteGroup(id); }
+    public synchronized void assignGroup(String connectionId, String groupId) {
+        if (!entries.containsKey(connectionId)) throw new UnknownConnectionException();
+        groupStore().assignGroup(connectionId, groupId);
+    }
+    private ConnectionStore groupStore() {
+        if (store == null) throw new IllegalStateException("Penyimpanan group tidak tersedia.");
+        return store;
+    }
+
     public record Entry(String id, ConnectionSettings settings, JdbcService service, boolean connected) {
         public String toJson() {
             String profile = service.profile().safeJson();

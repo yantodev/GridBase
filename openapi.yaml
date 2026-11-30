@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: GridBase API
-  version: 1.4.0
+  version: 1.5.0
   description: >-
     Java JDBC APIs for Spark Thrift/Hive, PostgreSQL and MySQL. Browser database
     and token-management APIs require the verified GitHub session cookie; /mcp
@@ -205,6 +205,91 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
+  /api/connection-groups:
+    parameters:
+      - $ref: '#/components/parameters/ExpectedAccount'
+    get:
+      summary: List the authenticated account's connection groups and memberships
+      description: Organization only, not access control. Existing connections start ungrouped. No credentials are returned.
+      responses:
+        '200':
+          description: Owner-scoped organization snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectionGroupSnapshot' }
+        '401': { description: Authentication required }
+        '409': { description: Stale account header }
+        '503': { description: Storage or audit unavailable }
+    post:
+      summary: Create a single-level group, at most 50 per account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConnectionGroupName' }
+      responses:
+        '200': { description: Group created; response contains ok and group with id and name }
+        '400': { description: Invalid or duplicate name, or group limit reached }
+        '401': { description: Authentication required }
+        '403': { description: Cross-origin request denied }
+        '409': { description: Stale account header }
+        '503': { description: Storage or audit unavailable }
+  /api/connection-groups/{groupId}:
+    parameters:
+      - $ref: '#/components/parameters/ExpectedAccount'
+      - in: path
+        name: groupId
+        required: true
+        schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,100}$' }
+    patch:
+      summary: Rename an owned group without changing connection settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConnectionGroupName' }
+      responses:
+        '200': { description: Group renamed; response contains ok and group with id and name }
+        '400': { description: Invalid or duplicate group name }
+        '401': { description: Authentication required }
+        '403': { description: Cross-origin request denied }
+        '404': { description: Unknown or foreign group }
+        '409': { description: Stale account header }
+        '503': { description: Storage or audit unavailable }
+    delete:
+      summary: Delete a group, keeping all connections and moving them to Ungrouped
+      responses:
+        '200': { description: Group removed; connections and MCP grants unchanged }
+        '401': { description: Authentication required }
+        '403': { description: Cross-origin request denied }
+        '404': { description: Unknown or foreign group }
+        '409': { description: Stale account header }
+        '503': { description: Storage or audit unavailable }
+  /api/connection-group-memberships:
+    parameters:
+      - $ref: '#/components/parameters/ExpectedAccount'
+    put:
+      summary: Move an owned saved connection to a group or Ungrouped
+      description: Never reconnects, changes credentials or generation, or invalidates MCP grants. Both IDs must belong to the authenticated account. Null groupId removes membership.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [connectionId, groupId]
+              properties:
+                connectionId: { type: string, pattern: '^[a-zA-Z0-9_-]{1,100}$' }
+                groupId: { type: string, nullable: true, pattern: '^[a-zA-Z0-9_-]{1,100}$' }
+      responses:
+        '200': { description: Membership saved }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Cross-origin request denied }
+        '404': { description: Unknown or foreign connection or group }
+        '409': { description: Stale account header }
+        '503': { description: Storage or audit unavailable }
   /api/connections:
     parameters:
       - $ref: '#/components/parameters/ExpectedAccount'
@@ -611,6 +696,33 @@ components:
       description: Nonblank identifier without control characters. Backticks are escaped by the server.
       schema: { type: string, minLength: 1, maxLength: 256 }
   schemas:
+    ConnectionGroup:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 80 }
+    ConnectionGroupName:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80, description: Trimmed name; unique case-insensitively per account; control characters rejected }
+    ConnectionGroupSnapshot:
+      type: object
+      required: [groups, memberships]
+      properties:
+        groups:
+          type: array
+          items: { $ref: '#/components/schemas/ConnectionGroup' }
+        memberships:
+          type: array
+          items:
+            type: object
+            required: [connectionId, groupId]
+            properties:
+              connectionId: { type: string }
+              groupId: { type: string }
     McpToken:
       type: object
       description: Safe token metadata; no digest or bearer secret

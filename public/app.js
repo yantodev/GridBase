@@ -6,6 +6,13 @@ const $ = selector => document.querySelector(selector);
 const HISTORY_STORAGE_KEY = 'thrift-query-workbench:history:v1:github:' + ACCOUNT_ID;
 const DRAFT_STORAGE_KEY = 'thrift-query-workbench:drafts:v1:github:' + ACCOUNT_ID;
 const CONNECTIONS_STORAGE_KEY = 'gridbase:connections:v1:github:' + ACCOUNT_ID;
+const GROUP_EXPANSION_KEY = 'gridbase:group-expansion:v1:github:' + ACCOUNT_ID;
+function loadGroupExpansion() {
+  try {
+    const data = JSON.parse(readStorage(GROUP_EXPANSION_KEY) || '{}');
+    return data && typeof data === 'object' && !Array.isArray(data) ? Object.fromEntries(Object.entries(data).filter(([id,value]) => /^[a-zA-Z0-9_-]{1,100}$/.test(id) && typeof value === 'boolean').slice(0,51)) : {};
+  } catch { return {}; }
+}
 const RESULTS_PAGE_SIZE = 10;
 const MAX_HISTORY_ITEMS = 5;
 function readStorage(key) { try { return window.localStorage.getItem(key); } catch { return null; } }
@@ -38,9 +45,12 @@ const state = {
   ...C.restoreDrafts(readStorage(DRAFT_STORAGE_KEY)), history: loadHistory(), connectionProfiles: loadConnections(), configured: false,
   connections: new Map(), selectedConnectionId: null, editingConnectionId: null, serverError: '', connectionPending: false, connectionLoading: false,
   sidebarOpen: !window.matchMedia('(max-width: 700px)').matches, tool: 'database',
+  connectionGroups: [], connectionGroupMemberships: new Map(), groupExpansion: loadGroupExpansion(), groupsLoaded: false, groupError: '', groupPending: false,
 };
 const editor = $('#sql-editor');
 let saveTimer, completionRange, connectionCheckVersion = 0, connectionFormVersion = 0;
+let groupLoadVersion = 0, editingGroupId = null, deletingGroupId = null, movingConnectionId = null;
+let groupReturnFocus = null;
 const active = () => state.tabs.find(t => t.id === state.activeId);
 function makeConnection(profile, connected = false) {
   return {...profile, connected, expanded: connected, schemas: [], schemaEntries: new Map(), columns: new Map(), metadataLoading: false, metadataError: '', metadataLoaded: false, version: 0};
@@ -91,7 +101,7 @@ async function api(url, options = {}) {
   }
   let data;
   try { data = await response.json(); } catch { throw new Error('Respons server tidak valid. Periksa log server lalu coba kembali.'); }
-  if (!response.ok) throw new Error(data.error || 'Request gagal. Coba kembali.');
+  if (!response.ok) { const error = new Error(data.error || 'Request gagal. Coba kembali.'); error.status = response.status; throw error; }
   if (auditIncomplete) data.auditIncomplete = true;
   return data;
 }
@@ -406,6 +416,112 @@ function updateConnectionUI() {
   $('#refresh-metadata').disabled = !selectedConnection()?.connected || Boolean(selectedConnection()?.metadataLoading);
   updateRunButton();
 }
+async function loadConnectionGroups() {
+  const version = ++groupLoadVersion;
+  try {
+    const data = await api('/api/connection-groups');
+    if (version !== groupLoadVersion) return false;
+    if (!Array.isArray(data.groups) || !Array.isArray(data.memberships)) throw new Error('Format group tidak valid.');
+    const groups = data.groups.filter(g => g && typeof g.name === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(g.id));
+    const ids = new Set(groups.map(g => g.id));
+    state.connectionGroups = groups;
+    state.connectionGroupMemberships = new Map(data.memberships.filter(m => m && typeof m.connectionId === 'string' && ids.has(m.groupId)).map(m => [m.connectionId,m.groupId]));
+    state.groupsLoaded = true; state.groupError = ''; $('#new-group').disabled = state.groupPending; renderExplorer(); return true;
+  } catch (error) {
+    if (version === groupLoadVersion) { state.groupsLoaded = false; state.groupError = error.message; $('#new-group').disabled = true; renderExplorer(); }
+    return false;
+  }
+}
+function toggleGroup(id) {
+  state.groupExpansion[id] = state.groupExpansion[id] === false;
+  try { window.localStorage.setItem(GROUP_EXPANSION_KEY, JSON.stringify(state.groupExpansion)); }
+  catch { setToast('Folder expansion could not be saved in this browser.'); }
+  renderExplorer();
+}
+function openGroupDialog(group = null) {
+  if (state.groupPending || !state.groupsLoaded) return;
+  groupReturnFocus = {key:group ? 'group-Rename:' + group.id : null, groupId:group?.id};
+  editingGroupId = group?.id || null;
+  $('#group-heading').textContent = group ? 'Rename group' : 'New group';
+  $('#group-name').value = group?.name || ''; $('#group-form-status').textContent = '';
+  $('#group-dialog').showModal(); $('#group-name').focus();
+}
+function openDeleteGroup(group) {
+  if (state.groupPending || !state.groupsLoaded) return;
+  groupReturnFocus = {key:'group-Delete:' + group.id, groupId:group.id};
+  deletingGroupId = group.id;
+  $('#group-delete-message').textContent = 'Delete “' + group.name + '”? Connections will move to Ungrouped and will not be deleted or disconnected.';
+  $('#group-delete-status').textContent = ''; $('#group-delete-dialog').showModal(); $('#group-delete-cancel').focus();
+}
+function openMoveGroup(source) {
+  if (state.groupPending || !state.groupsLoaded) return;
+  groupReturnFocus = {key:'source-move:' + source.id, connectionId:source.id};
+  movingConnectionId = source.id;
+  updateMoveGroupChoices(state.connectionGroupMemberships.get(source.id) || '');
+  $('#move-group-heading').textContent = 'Move ' + source.name; $('#move-group-status').textContent = '';
+  $('#move-group-dialog').showModal(); $('#move-group-select').focus();
+}
+function updateMoveGroupChoices(selected) {
+  const select = $('#move-group-select'); select.replaceChildren();
+  for (const group of [{id:'',name:'Ungrouped'},...state.connectionGroups]) {
+    const option = element('option','',group.name); option.value = group.id; select.append(option);
+  }
+  if (selected && !state.connectionGroups.some(group => group.id === selected)) {
+    const unavailable = element('option','','Destination unavailable — choose another group'); unavailable.value = selected; unavailable.disabled = true; select.append(unavailable);
+  }
+  select.value = selected;
+  $('#move-group-save').disabled = state.groupPending || !state.groupsLoaded || !moveGroupChoiceValid();
+}
+function moveGroupChoiceValid() {
+  const id = $('#move-group-select').value;
+  return !id || state.connectionGroups.some(group => group.id === id);
+}
+function restoreGroupDialogFocus() {
+  if (!groupReturnFocus) return;
+  const {key,groupId,connectionId} = groupReturnFocus;
+  const controls = [...$('#schema-list').querySelectorAll('[data-focus]')];
+  const destination = connectionId ? state.connectionGroupMemberships.get(connectionId) || 'ungrouped' : groupId;
+  const target = controls.find(node => node.dataset.focus === key && !node.disabled)
+    || controls.find(node => node.dataset.focus === 'group:' + destination)
+    || controls.find(node => node.dataset.focus === 'group:ungrouped') || $('#new-group');
+  target.focus(); groupReturnFocus = null;
+}
+function closeGroupDialog(dialog) {
+  $(dialog).close(); restoreGroupDialogFocus();
+}
+function setGroupPending(busy) {
+  state.groupPending = busy;
+  for (const id of ['new-group','group-save','group-name','group-cancel','group-delete-confirm','group-delete-cancel','move-group-save','move-group-select','move-group-cancel']) $('#' + id).disabled = busy;
+  $('#new-group').disabled = busy || !state.groupsLoaded;
+  $('#move-group-save').disabled = busy || !state.groupsLoaded || !moveGroupChoiceValid();
+  renderExplorer();
+}
+async function changeGroup(url, method, body, dialog, status, message) {
+  if (state.groupPending) return;
+  ++groupLoadVersion; setGroupPending(true); $(status).textContent = 'Saving…';
+  try {
+    await api(url,{method,headers:{'Content-Type':'application/json'},...(body === undefined ? {} : {body:JSON.stringify(body)})});
+    if (!await loadConnectionGroups()) {
+      $(dialog).close(); setToast('Change saved, but refresh failed. Use Retry groups before changing again.');
+      return;
+    }
+    $(dialog).close(); setToast(message);
+  } catch (error) {
+    $(status).textContent = error.message;
+    if (error.status === 404) {
+      const selected = $('#move-group-select').value;
+      if (!await loadConnectionGroups()) {
+        $(dialog).close(); setToast('Change rejected and refresh failed. Use Retry groups before changing again.');
+      } else if (dialog === '#move-group-dialog') {
+        updateMoveGroupChoices(selected);
+        $(status).textContent = error.message + ' Organization refreshed. Please choose an available destination.';
+      } else {
+        $(dialog).close(); setToast('Group no longer available. Organization refreshed.');
+      }
+    }
+  }
+  finally { setGroupPending(false); if (!$(dialog).open) restoreGroupDialogFocus(); }
+}
 async function checkConnection() {
   const version = ++connectionCheckVersion; $('#retry-connection').disabled = true;
   try {
@@ -433,6 +549,7 @@ async function checkConnection() {
     // Migrate old drafts once. An explicitly associated missing connection is never reassigned.
     for (const tab of state.tabs) if (!Object.hasOwn(tab,'connectionId') && data.defaultConnectionId) tab.connectionId = data.defaultConnectionId;
     persistDrafts(); updateConnectionUI(); renderExplorer(); renderTabs();
+    await loadConnectionGroups();
     await Promise.all(data.connections.map(item => {
       const source = state.connections.get(item.id); return source.connected && source.expanded && !source.metadataLoading ? refreshMetadata(item.id) : null;
     }));
@@ -555,23 +672,52 @@ function renderExplorer() {
   restoreFocus(root,()=>{
     root.replaceChildren();
     if (state.serverError) root.append(metadataNote(state.serverError,true),button('Retry server','text-button',checkConnection));
-    if (!state.connections.size) { root.append(element('p','pane-note','No data sources yet. Add a connection to browse databases and open SQL consoles.')); return; }
+    if (state.groupError) root.append(metadataNote('Groups could not be loaded. ' + state.groupError,true),button('Retry groups','text-button',loadConnectionGroups));
+    if (!state.connections.size && !state.connectionGroups.length) root.append(element('p','pane-note','No data sources yet. Add a connection or create a group.'));
     const search = $('#object-filter').value.toLowerCase();
-    for (const source of state.connections.values()) {
+    const folders = [...state.connectionGroups].sort((a,b)=>a.name.localeCompare(b.name)).concat({id:'ungrouped',name:'Ungrouped'});
+    for (const group of folders) {
+      const sources = [...state.connections.values()].filter(source => (state.connectionGroupMemberships.get(source.id) || 'ungrouped') === group.id);
+      const groupMatch = group.name.toLowerCase().includes(search);
+      const matches = source => source.name.toLowerCase().includes(search) || source.schemas.some(namespace => namespace.toLowerCase().includes(search)
+        || (source.schemaEntries.get(namespace)?.tables || []).some(table => table.toLowerCase().includes(search)));
+      const visible = search && !groupMatch ? sources.filter(matches) : sources;
+      if (search && !groupMatch && !visible.length) continue;
+      const folder = element('section','connection-group'); folder.dataset.groupId = group.id;
+      const heading = element('div','object-row group-row');
+      const expanded = Boolean(search) || state.groupExpansion[group.id] !== false;
+      const toggle = button('','object-name group-name',()=>toggleGroup(group.id));
+      toggle.append(icon('chevron'),icon('folder'),element('span','',group.name)); toggle.setAttribute('aria-label','Toggle group ' + group.name);
+      toggle.setAttribute('aria-expanded',String(expanded)); toggle.dataset.focus='group:'+group.id;
+      toggle.addEventListener('keydown',event=>{
+        if (event.key==='ArrowLeft' && expanded || event.key==='ArrowRight' && !expanded) { event.preventDefault(); toggleGroup(group.id); }
+      });
+      heading.append(toggle,element('small','group-count',String(sources.length)));
+      if (group.id !== 'ungrouped') {
+        for (const [label,handler] of [['Rename',()=>openGroupDialog(group)],['Delete',()=>openDeleteGroup(group)]]) {
+          const action=button(label,'text-button group-action',handler);action.setAttribute('aria-label',label+' group '+group.name);action.disabled=state.groupPending || !state.groupsLoaded;action.dataset.focus='group-'+label+':'+group.id;heading.append(action);
+        }
+      }
+      folder.append(heading); root.append(folder);
+      if (!expanded) continue;
+      if (!visible.length) folder.append(element('p','pane-note group-empty','No connections in this group.'));
+      for (const source of visible) {
       const section = element('section','data-source'), row = element('div','object-row source-row' + (source.id===state.selectedConnectionId?' is-selected':''));
       section.setAttribute('aria-label',source.name + ' · ' + typeLabel(source.type));
       const expand = button('','disclosure',()=>selectSource(source)); expand.append(icon('chevron')); expand.setAttribute('aria-expanded',String(source.expanded)); expand.setAttribute('aria-label','Expand ' + source.name); expand.dataset.focus = 'source-expand:' + source.id;
       const name = button('','object-name source-name',()=>selectSource(source)); name.append(icon('database'),element('span','',source.name)); name.title=source.name+' · '+typeLabel(source.type)+(source.connected?'':' · Reconnect'); name.dataset.focus='source:'+source.id;
       const consoleButton=button('','icon-button',()=>{state.selectedConnectionId=source.id;addConsole('',undefined,undefined,source.id);});consoleButton.append(icon('code'));consoleButton.title='New SQL console for '+source.name;consoleButton.setAttribute('aria-label',consoleButton.title);consoleButton.disabled=!source.connected;consoleButton.dataset.focus='source-console:'+source.id;
       const settings=button('','icon-button',()=>openConnectionManager(source));settings.append(icon('settings'));settings.title='Edit '+source.name;settings.setAttribute('aria-label',settings.title);settings.dataset.focus='source-edit:'+source.id;
-      row.append(expand,name,consoleButton,settings); section.append(row);
+      const move=button('','icon-button',()=>openMoveGroup(source));move.append(icon('folder'));move.title='Move '+source.name+' to group';move.setAttribute('aria-label',move.title);move.dataset.focus='source-move:'+source.id;move.disabled=state.groupPending || !state.groupsLoaded || !source.serverSaved;
+      row.append(expand,name,consoleButton,settings,move); section.append(row);
       section.append(element('p','source-caption',typeLabel(source.type)+' · '+(source.connected?'Configured':'Disconnected · reconnect')));
       if (source.expanded && source.connected) {
         if (source.metadataLoading) section.append(metadataNote('Loading schemas…'));
         else if (source.metadataError) section.append(metadataNote(source.metadataError,true),button('Retry schemas','text-button',()=>refreshMetadata(source.id)));
-        else section.append(renderSchemas(source,source.name.toLowerCase().includes(search)?'':search));
+        else section.append(renderSchemas(source,groupMatch || source.name.toLowerCase().includes(search)?'':search));
       }
-      root.append(section);
+      folder.append(section);
+      }
     }
   });
 }
@@ -797,6 +943,23 @@ $('#database-type').addEventListener('change',()=>{
 });
 $('#test-connection').addEventListener('click',()=>requestConnection('/api/connections/test'));
 $('#save-connection').addEventListener('click',()=>requestConnection('/api/connections'));
+$('#new-group').addEventListener('click',()=>openGroupDialog());
+$('#group-form').addEventListener('submit',event=>{
+  event.preventDefault(); const name=$('#group-name').value.trim();
+  if (!name || name.length>80 || /[\x00-\x1f\x7f]/.test(name)) { $('#group-form-status').textContent='Enter a group name of 1–80 characters without control characters.'; return; }
+  return changeGroup('/api/connection-groups'+(editingGroupId?'/'+encodeURIComponent(editingGroupId):''),editingGroupId?'PATCH':'POST',{name},'#group-dialog','#group-form-status','Group saved.');
+});
+$('#group-delete-confirm').addEventListener('click',()=>changeGroup('/api/connection-groups/'+encodeURIComponent(deletingGroupId),'DELETE',undefined,'#group-delete-dialog','#group-delete-status','Group deleted. Connections kept in Ungrouped.'));
+$('#move-group-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  if (!state.groupsLoaded || !moveGroupChoiceValid()) { $('#move-group-status').textContent='Please choose an available destination.'; return; }
+  return changeGroup('/api/connection-group-memberships','PUT',{connectionId:movingConnectionId,groupId:$('#move-group-select').value || null},'#move-group-dialog','#move-group-status','Connection moved.');
+});
+$('#move-group-select').addEventListener('change',()=>{ $('#move-group-save').disabled=state.groupPending || !state.groupsLoaded || !moveGroupChoiceValid(); });
+for (const [cancel,dialog] of [['group-cancel','group-dialog'],['group-delete-cancel','group-delete-dialog'],['move-group-cancel','move-group-dialog']]) {
+  $('#' + cancel).addEventListener('click',()=>{if(!state.groupPending)closeGroupDialog('#'+dialog);});
+  $('#'+dialog).addEventListener('cancel',event=>{event.preventDefault();if(!state.groupPending)closeGroupDialog('#'+dialog);});
+}
 for (const id of ['connection-host','connection-port','connection-database','connection-ssl']) $('#' + id).addEventListener('input', updateJdbcUrl);
 for (const id of ['connection-name','connection-host','connection-port','connection-database','connection-jdbc-url','connection-username','connection-password','connection-ssl']) $('#' + id).addEventListener('input', () => { $('#connection-mcp-read-only').checked = false; });
 $('#connection-form').addEventListener('submit',event=>{event.preventDefault();requestConnection('/api/connections/connect');});

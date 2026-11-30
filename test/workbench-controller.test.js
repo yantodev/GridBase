@@ -4,9 +4,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const C = require('../public/workbench-core');
-function setup({configured=true,offline=false,storage=new Map(),connections,accountId='1001',auditAdmin=false,confirm=()=>true}={}) {
+function setup({configured=true,offline=false,storage=new Map(),connections,groups=[],memberships=[],accountId='1001',auditAdmin=false,confirm=()=>true}={}) {
   let sources=(connections || (configured ? [{id:'default',name:'Spark Thrift / Hive',type:'hive'}] : [])).map(item=>({connected:true,...item}));
   const settings=new Map(sources.map(item=>[item.id,{...item,host:'fixture',port:item.type==='mysql'?'3306':'5432',database:'app',username:'fixture',password:'saved-secret',jdbcUrl:item.type==='hive'?'jdbc:hive2://fixture/app;token=saved-token':`jdbc:${item.type}://fixture/app`}]));
+  let organization={groups:groups.map(g=>({...g})),memberships:memberships.map(m=>({...m}))},groupResponse=null;
   let document;
   class Element {
     constructor(tag='div') {
@@ -57,6 +58,19 @@ function setup({configured=true,offline=false,storage=new Map(),connections,acco
     else if(url==='/api/activity/users')data={users:[{id:'2002',login:'bob'}]};
     else if(url.startsWith('/api/activity'))data=activityResponse?await activityResponse(url):{events:[],nextCursor:null,isAdmin:auditAdmin};
     else if(url==='/api/health')data={configured,target:'fixture.example'};
+    else if(url==='/api/connection-groups' && !options?.method)data=groupResponse?await groupResponse(url,options):structuredClone(organization);
+    else if(url==='/api/connection-groups' || url.startsWith('/api/connection-groups/')) {
+      if(groupResponse){const response=await groupResponse(url,options);if(response?.ok===false)return response;}
+      const id=url.split('/').at(-1),payload=options?.body?JSON.parse(options.body):{};
+      if(options?.method==='POST'){const group={id:'group-'+organization.groups.length,name:payload.name};organization.groups.push(group);data={ok:true,group};}
+      else if(options?.method==='PATCH'){const group=organization.groups.find(g=>g.id===id);group.name=payload.name;data={ok:true,group};}
+      else if(options?.method==='DELETE'){organization.groups=organization.groups.filter(g=>g.id!==id);organization.memberships=organization.memberships.filter(m=>m.groupId!==id);data={ok:true};}
+    }
+    else if(url==='/api/connection-group-memberships'){
+      if(groupResponse){const response=await groupResponse(url,options);if(response?.ok===false)return response;}
+      const payload=JSON.parse(options.body);organization.memberships=organization.memberships.filter(m=>m.connectionId!==payload.connectionId);
+      if(payload.groupId)organization.memberships.push(payload);data={ok:true};
+    }
     else if(url==='/api/connections' && options?.method!=='POST')data={connections:sources,defaultConnectionId:sources.find(item=>item.connected)?.id || null};
     else if(url==='/api/connections/connect' || url==='/api/connections' && options?.method==='POST') {
       if(connectResponse)await connectResponse;
@@ -77,12 +91,145 @@ function setup({configured=true,offline=false,storage=new Map(),connections,acco
     else if(url==='/api/query')data=queryResponse?await queryResponse:fixture();
     else throw new Error('Unexpected URL '+url);
     return {ok:true,headers:{get:name=>url==='/api/query'&&auditWarning&&name==='X-GridBase-Audit-Warning'?'incomplete':null},json:async()=>data};
-  },Event:class {constructor(type){this.type=type;}},Blob,URL,URLSearchParams});
+  },structuredClone,Event:class {constructor(type){this.type=type;}},Blob,URL,URLSearchParams});
   if(fs.existsSync('public/activity.js'))vm.runInContext(fs.readFileSync('public/activity.js','utf8'),context);
   vm.runInContext(fs.readFileSync('public/app.js','utf8'),context);
-  return {context,nodes,storage,requests,confirmations,fixture,settings,setActivity:value=>{activityResponse=value;},setExport:value=>{exportResponse=value;},setAuditWarning:value=>{auditWarning=value;},setDetails:value=>{detailsResponse=value;},setQuery:value=>{queryResponse=value;},setConnect:value=>{connectResponse=value;},setMetadata:value=>{metadataResponse=value;},get:id=>nodes.get('#'+id),read:code=>vm.runInContext(code,context)};
+  return {context,nodes,storage,requests,confirmations,fixture,settings,setOrganization:value=>{organization=structuredClone(value);},setGroups:value=>{groupResponse=value;},setActivity:value=>{activityResponse=value;},setExport:value=>{exportResponse=value;},setAuditWarning:value=>{auditWarning=value;},setDetails:value=>{detailsResponse=value;},setQuery:value=>{queryResponse=value;},setConnect:value=>{connectResponse=value;},setMetadata:value=>{metadataResponse=value;},get:id=>nodes.get('#'+id),read:code=>vm.runInContext(code,context)};
 }
 const flush=async()=>{for(let i=0;i<4;i++)await new Promise(setImmediate);};
+function groupSection(app,id) { return app.get('schema-list').querySelectorAll('section').find(n=>n.dataset.groupId===id); }
+function labelled(root,label) { return root.querySelectorAll('button').find(n=>n.getAttribute('aria-label')===label); }
+test('server groups render empty folders, safe labels and account-scoped expansion',async()=>{
+  const storage=new Map(),html='<img src=x onerror=alert(1)>';
+  const app=setup({storage,groups:[{id:'dev',name:'Dev'},{id:'prod',name:html}],memberships:[{connectionId:'default',groupId:'dev'}]});await flush();
+  const dev=groupSection(app,'dev');assert.ok(dev,'Saved groups must render in the explorer');
+  assert.ok(groupSection(app,'prod'));assert.equal(dev.querySelectorAll('section').length,1);
+  const label=labelled(groupSection(app,'prod'),'Toggle group '+html).children.find(n=>n.tagName==='span');
+  assert.equal(label.textContent,html);assert.equal(label.children.length,0);
+  await labelled(dev,'Toggle group Dev').click();assert.equal(labelled(groupSection(app,'dev'),'Toggle group Dev').getAttribute('aria-expanded'),'false');
+  assert.equal(JSON.parse(storage.get('gridbase:group-expansion:v1:github:1001')).dev,false);
+  const bob=setup({storage,accountId:'2002',groups:[{id:'dev',name:'Dev'}]});await flush();
+  assert.equal(labelled(groupSection(bob,'dev'),'Toggle group Dev').getAttribute('aria-expanded'),'true');
+});
+test('group creation rename and deletion refresh server state without deleting connections',async()=>{
+  const app=setup();await flush();
+  await app.get('new-group').click();app.get('group-name').value='Dev';await app.get('group-form').emit('submit');
+  assert.equal(app.get('group-dialog').open,false);assert.ok(groupSection(app,'group-0'));
+  await labelled(groupSection(app,'group-0'),'Rename group Dev').click();app.get('group-name').value='Prod';await app.get('group-form').emit('submit');
+  assert.ok(labelled(groupSection(app,'group-0'),'Toggle group Prod'));
+  await labelled(groupSection(app,'group-0'),'Delete group Prod').click();assert.match(app.get('group-delete-message').textContent,/Ungrouped/);
+  await app.get('group-delete-cancel').click();assert.equal(app.requests.some(r=>r.options?.method==='DELETE'),false);
+  await labelled(groupSection(app,'group-0'),'Delete group Prod').click();await app.get('group-delete-confirm').click();
+  assert.equal(groupSection(app,'group-0'),undefined);assert.equal(app.read('state.connections.size'),1);
+  assert.equal(app.requests.some(r=>r.url.startsWith('/api/connections/')&&r.options?.method==='DELETE'),false);
+});
+test('moving connections never redirects active queries, reloads credentials or reconnects',async()=>{
+  const app=setup({groups:[{id:'dev',name:'Dev'}]});await flush();
+  let finish;app.setQuery(new Promise(done=>{finish=done;}));const pending=app.context.runQuery('SELECT 1');
+  const before=app.read('active().connectionId'),source=app.read("state.connections.get('default')");
+  await labelled(app.get('schema-list'),'Move Spark Thrift / Hive to group').click();app.get('move-group-select').value='dev';await app.get('move-group-form').emit('submit');
+  assert.equal(app.read('active().connectionId'),before);assert.equal(app.read("state.connections.get('default')"),source);
+  assert.equal(app.read("state.connectionGroupMemberships.get('default')"),'dev');
+  assert.equal(app.requests.some(r=>r.url==='/api/connections/default'||r.url.endsWith('/connect')||r.url==='/api/connections'&&r.options?.method==='POST'),false);
+  finish(app.fixture());await pending;assert.equal(app.read('active().result.rowCount'),23);
+  await labelled(app.get('schema-list'),'Move Spark Thrift / Hive to group').click();app.get('move-group-select').value='';await app.get('move-group-form').emit('submit');
+  assert.equal(app.read("state.connectionGroupMemberships.has('default')"),false);
+});
+test('group search exposes matches through collapsed folders and failed writes preserve state',async()=>{
+  const app=setup({groups:[{id:'dev',name:'Dev'}],memberships:[{connectionId:'default',groupId:'dev'}]});await flush();
+  await labelled(groupSection(app,'dev'),'Toggle group Dev').click();
+  app.get('object-filter').value='spark';await app.get('object-filter').emit('input');
+  assert.ok(labelled(groupSection(app,'dev'),'Move Spark Thrift / Hive to group'));
+  app.get('object-filter').value='';await app.get('object-filter').emit('input');
+  assert.equal(labelled(groupSection(app,'dev'),'Toggle group Dev').getAttribute('aria-expanded'),'false');
+  await app.get('new-group').click();app.get('group-name').value='Prod';app.setGroups(async()=>{throw new Error('Storage unavailable');});await app.get('group-form').emit('submit');
+  assert.equal(app.get('group-dialog').open,true);assert.match(app.get('group-form-status').textContent,/Server tidak dapat dijangkau/);
+  assert.equal(app.read('state.connectionGroups.length'),1);
+});
+test('stale group snapshot cannot overwrite newer organization',async()=>{
+  const app=setup();await flush();let finish;
+  app.setGroups(()=>new Promise(resolve=>{finish=resolve;}));const pending=app.context.loadConnectionGroups();await flush();
+  app.setGroups(async()=>({groups:[{id:'new',name:'New'}],memberships:[]}));await app.context.loadConnectionGroups();
+  finish({groups:[{id:'old',name:'Old'}],memberships:[]});await pending;
+  assert.equal(app.read('state.connectionGroups[0].id'),'new');
+});
+test('a saved group whose refresh fails cannot be submitted twice and offers recovery',async()=>{
+  const app=setup();await flush();let posts=0;
+  app.setGroups(async(url,options)=>{if(options?.method){posts++;return;}throw new Error('offline');});
+  await app.get('new-group').click();app.get('group-name').value='Dev';await app.get('group-form').emit('submit');
+  assert.equal(posts,1);assert.equal(app.get('group-dialog').open,false);
+  assert.match(app.get('toast').textContent,/saved.*refresh/i);assert.equal(app.get('new-group').disabled,true);
+  assert.ok(app.get('schema-list').querySelectorAll('button').some(n=>n.textContent==='Retry groups'));
+});
+test('group keyboard disclosure restores focus and does not fetch metadata',async()=>{
+  const app=setup({groups:[{id:'dev',name:'Dev'}]});await flush();const requests=app.requests.length;
+  let toggle=labelled(groupSection(app,'dev'),'Toggle group Dev');toggle.focus();await toggle.emit('keydown',{key:'ArrowLeft'});
+  toggle=labelled(groupSection(app,'dev'),'Toggle group Dev');assert.equal(toggle.getAttribute('aria-expanded'),'false');assert.equal(app.context.document.activeElement,toggle);
+  await toggle.emit('keydown',{key:'ArrowRight'});assert.equal(labelled(groupSection(app,'dev'),'Toggle group Dev').getAttribute('aria-expanded'),'true');
+  assert.equal(app.requests.length,requests);
+});
+test('stale destination errors preserve connection membership and allow cancelling',async()=>{
+  const app=setup({groups:[{id:'dev',name:'Dev'}]});await flush();
+  await labelled(app.get('schema-list'),'Move Spark Thrift / Hive to group').click();app.get('move-group-select').value='dev';
+  app.setGroups(async()=>{throw new Error('destination deleted');});await app.get('move-group-form').emit('submit');
+  assert.equal(app.get('move-group-dialog').open,true);assert.equal(app.read('state.connectionGroupMemberships.size'),0);
+  assert.match(app.get('move-group-status').textContent,/Server tidak dapat dijangkau/);
+  await app.get('move-group-cancel').click();assert.equal(app.get('move-group-dialog').open,false);
+});
+test('a deleted move destination refreshes membership and requires an explicit valid choice',async()=>{
+  const app=setup({groups:[{id:'dev',name:'Dev'},{id:'prod',name:'Prod'}],memberships:[{connectionId:'default',groupId:'dev'}]});await flush();
+  await labelled(app.get('schema-list'),'Move Spark Thrift / Hive to group').click();
+  const current={groups:[{id:'prod',name:'Prod'}],memberships:[]};app.setOrganization(current);
+  app.setGroups(async(url,options)=>options?.method?{ok:false,status:404,json:async()=>({error:'Group atau koneksi tidak ditemukan.'})}:current);
+  await app.get('move-group-form').emit('submit');
+  assert.equal(groupSection(app,'dev'),undefined);assert.equal(app.read('state.connectionGroupMemberships.size'),0);
+  assert.equal(app.get('move-group-dialog').open,true);assert.equal(app.get('move-group-select').value,'dev');
+  const missing=app.get('move-group-select').children.find(n=>n.value==='dev');assert.ok(missing?.disabled);assert.match(missing.textContent,/unavailable/i);
+  assert.equal(app.get('move-group-save').disabled,true);assert.match(app.get('move-group-status').textContent,/choose/i);
+  const writes=app.requests.filter(r=>r.options?.method==='PUT').length;await app.get('move-group-form').emit('submit');
+  assert.equal(app.requests.filter(r=>r.options?.method==='PUT').length,writes,'Unavailable destination cannot be silently ungrouped or resubmitted');
+  app.setGroups(null);app.get('move-group-select').value='prod';await app.get('move-group-select').emit('change');await app.get('move-group-form').emit('submit');
+  assert.equal(app.get('move-group-dialog').open,false);assert.equal(app.read("state.connectionGroupMemberships.get('default')"),'prod');
+});
+test('failed recovery from a rejected move closes the modal and exposes Retry groups',async()=>{
+  const app=setup({groups:[{id:'dev',name:'Dev'}]});await flush();
+  await labelled(app.get('schema-list'),'Move Spark Thrift / Hive to group').click();app.get('move-group-select').value='dev';
+  app.setGroups(async(url,options)=>{if(options?.method)return {ok:false,status:404,json:async()=>({error:'Not found'})};throw new Error('offline');});
+  await app.get('move-group-form').emit('submit');
+  assert.equal(app.get('move-group-dialog').open,false);assert.equal(app.get('new-group').disabled,true);
+  assert.ok(app.get('schema-list').querySelectorAll('button').some(n=>n.textContent==='Retry groups'));
+  app.setOrganization({groups:[],memberships:[]});app.setGroups(null);await app.get('schema-list').querySelectorAll('button').find(n=>n.textContent==='Retry groups').click();
+  assert.equal(groupSection(app,'dev'),undefined);assert.equal(app.get('new-group').disabled,false);
+});
+test('cancelling an unavailable destination allows reopening with the refreshed valid membership',async()=>{
+  const app=setup({groups:[{id:'dev',name:'Dev'}],memberships:[{connectionId:'default',groupId:'dev'}]});await flush();
+  await labelled(app.get('schema-list'),'Move Spark Thrift / Hive to group').click();
+  const current={groups:[],memberships:[]};app.setOrganization(current);
+  app.setGroups(async(url,options)=>options?.method?{ok:false,status:404,json:async()=>({error:'Not found'})}:current);
+  await app.get('move-group-form').emit('submit');assert.equal(app.get('move-group-save').disabled,true);
+  await app.get('move-group-cancel').click();await labelled(app.get('schema-list'),'Move Spark Thrift / Hive to group').click();
+  assert.equal(app.get('move-group-select').value,'');assert.equal(app.get('move-group-save').disabled,false);
+});
+test('successful group dialogs restore keyboard focus after the final sidebar render',async()=>{
+  const app=setup({groups:[{id:'dev',name:'Dev'}]});await flush();
+  const rename=labelled(groupSection(app,'dev'),'Rename group Dev');rename.focus();await rename.click();app.get('group-name').value='Development';await app.get('group-form').emit('submit');
+  assert.equal(app.context.document.activeElement,labelled(groupSection(app,'dev'),'Rename group Development'));
+  await labelled(groupSection(app,'dev'),'Toggle group Development').click();
+  const move=labelled(app.get('schema-list'),'Move Spark Thrift / Hive to group');move.focus();await move.click();app.get('move-group-select').value='dev';await app.get('move-group-form').emit('submit');
+  assert.equal(app.context.document.activeElement,labelled(groupSection(app,'dev'),'Toggle group Development'));
+  assert.equal(labelled(groupSection(app,'dev'),'Toggle group Development').getAttribute('aria-expanded'),'false','Restoring focus does not expand the destination');
+  const remove=labelled(groupSection(app,'dev'),'Delete group Development');remove.focus();await remove.click();await app.get('group-delete-confirm').click();
+  assert.equal(app.context.document.activeElement,labelled(groupSection(app,'ungrouped'),'Toggle group Ungrouped'));
+  assert.ok(app.get('schema-list').contains(app.context.document.activeElement),'Focus must point at a surviving DOM node');
+});
+test('duplicate group submissions and Escape cancellation are blocked during a write',async()=>{
+  const app=setup();await flush();let finish;
+  app.setGroups((url,options)=>options?.method?new Promise(resolve=>{finish=resolve;}):Promise.resolve({groups:[{id:'new',name:'Dev'}],memberships:[]}));
+  await app.get('new-group').click();app.get('group-name').value='Dev';const pending=app.get('group-form').emit('submit');await flush();
+  await app.get('group-form').emit('submit');let cancelled=false;await app.get('group-dialog').emit('cancel',{preventDefault(){cancelled=true;}});
+  assert.equal(cancelled,true);assert.equal(app.requests.filter(r=>r.url==='/api/connection-groups'&&r.options?.method==='POST').length,1);
+  finish();await pending;assert.equal(app.get('group-dialog').open,false);
+});
 test('drafts, SQL history and cached connections are private to the verified account',async()=>{
   const storage=new Map();
   const alice=setup({configured:false,storage,accountId:'1001'});await flush();

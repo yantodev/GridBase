@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const actions = ['auth.start','auth.login','auth.logout','connection.list','connection.save','connection.test','connection.connect','connection.details','connection.disconnect','connection.delete','query.execute','metadata.databases','metadata.namespaces','metadata.tables','metadata.columns','result.export_requested','mcp.connections','token.create','token.revoke'];
+  const actions = ['auth.start','auth.login','auth.logout','connection.list','connection.save','connection.test','connection.connect','connection.details','connection.disconnect','connection.delete','connection.group','group.list','group.create','group.rename','group.delete','query.execute','metadata.databases','metadata.namespaces','metadata.tables','metadata.columns','result.export_requested','mcp.connections','token.create','token.revoke'];
   const outcomes = {pending:'Pending · hasil belum tercatat',success:'Berhasil',failure:'Gagal',denied:'Ditolak'};
   function node(tag, text) {
     const result = document.createElement(tag);

@@ -106,6 +106,27 @@ atau Spark Thrift / Hive, isi detail koneksi, lalu gunakan **Save**, **Test conn
 Save menyimpan konfigurasi tanpa menghubungi database; Connect menguji dan menyimpan koneksi.
 Maksimal 20 koneksi per akun dapat tersedia bersamaan. Nama boleh sama; setiap koneksi mempunyai ID sendiri.
 
+### Folder / group koneksi
+
+Gunakan **New group** pada sidebar Database untuk membuat folder satu tingkat, misalnya
+**Dev** dan **Prod**. Group dan keanggotaan koneksi tersimpan per akun di server, sehingga
+tersedia saat membuka browser/perangkat lain dengan akun yang sama. Maksimal 50 group;
+nama 1–80 karakter harus unik tanpa membedakan huruf besar/kecil dalam akun tersebut.
+
+- Gunakan ikon folder **Move … to group** pada koneksi tersimpan untuk memindahkan koneksi,
+  tanpa membuka ulang kredensial atau menyambungkan database. Pilih **Ungrouped** untuk
+  mengeluarkannya dari group. Profil lama yang belum disimpan di server perlu disimpan dahulu.
+- Klik nama folder untuk membuka/menutupnya; tombol panah kiri/kanan juga tersedia.
+  Preferensi buka/tutup tersimpan hanya di browser per akun. Filter dapat mencari nama group,
+  koneksi, serta objek yang sudah dimuat, termasuk dalam folder yang ditutup.
+- **Rename** mengganti nama group. **Delete** meminta konfirmasi dan memindahkan semua
+  anggotanya ke **Ungrouped**; koneksi tidak dihapus atau diputus.
+- Group hanya mengatur tampilan. Label Dev/Prod bukan izin akses, mode read-only, atau
+  pembatas query produksi. Koneksi tab SQL aktif, hasil, dan grant MCP tidak berubah saat
+  koneksi dipindahkan. Tetap gunakan hak akses database yang sesuai untuk lingkungan produksi.
+- Perubahan group dicatat di Logs. Jika pembaruan daftar gagal setelah server menyimpan
+  perubahan, gunakan **Retry groups** sebelum mencoba mengubah group lagi.
+
 - Expand masing-masing data source untuk melihat schema, tabel, dan kolomnya.
 - Tombol console pada data source membuat tab SQL untuk koneksi tersebut. Membuka tabel juga
   membuat tab pada koneksi asalnya, meskipun nama schema/tabel sama dengan database lain.

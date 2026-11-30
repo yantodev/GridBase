@@ -94,6 +94,8 @@ public final class ThriftQueryServer {
         route("/api/activity", (exchange, connections) -> activity.handle(exchange, auth.actor(exchange)));
         route("/api/health", this::health);
         route("/api/connections", this::connectionRoutes);
+        route("/api/connection-groups", this::groupRoutes);
+        route("/api/connection-group-memberships", this::groupMembership);
         route("/api/query", this::query);
         route("/api/databases", this::databases);
         route("/api/namespaces", this::namespaces);
@@ -123,7 +125,7 @@ public final class ThriftQueryServer {
                 if (actual.startsWith("/api/") && user == null) {
                     sendJson(exchange, 401, error("Silakan login dengan GitHub.")); return;
                 }
-                if (!path.equals("/") && !path.equals("/api/connections") && !path.equals("/api/activity") && !path.equals("/api/mcp/tokens") && !actual.equals(path)) {
+                if (!path.equals("/") && !path.equals("/api/connections") && !path.equals("/api/connection-groups") && !path.equals("/api/activity") && !path.equals("/api/mcp/tokens") && !actual.equals(path)) {
                     sendJson(exchange, 404, error("Endpoint tidak ditemukan.")); return;
                 }
                 exchange.beginOperation();
@@ -287,6 +289,47 @@ public final class ThriftQueryServer {
         } catch (IllegalArgumentException error) {
             sendJson(exchange, 400, error(error.getMessage()));
         }
+    }
+
+    private void groupRoutes(HttpExchange exchange, ConnectionRegistry connections) throws IOException {
+        String path = exchange.getRequestURI().getPath(), method = exchange.getRequestMethod();
+        try {
+            if (path.equals("/api/connection-groups")) {
+                if (method.equals("GET")) sendJson(exchange, 200, connections.groups().toJson());
+                else if (method.equals("POST")) {
+                    var body = groupBody(exchange, java.util.Set.of("name"));
+                    var group = connections.createGroup(StrictJson.string(body, "name", MAX_BODY_BYTES));
+                    sendJson(exchange, 200, "{\"ok\":true,\"group\":" + group.toJson() + "}");
+                } else methodNotAllowed(exchange);
+            } else if (path.matches("/api/connection-groups/[a-zA-Z0-9_-]{1,100}")) {
+                String id = path.substring("/api/connection-groups/".length());
+                if (method.equals("PATCH")) {
+                    var body = groupBody(exchange, java.util.Set.of("name"));
+                    var group = connections.renameGroup(id, StrictJson.string(body, "name", MAX_BODY_BYTES));
+                    sendJson(exchange, 200, "{\"ok\":true,\"group\":" + group.toJson() + "}");
+                } else if (method.equals("DELETE")) {
+                    connections.deleteGroup(id); sendJson(exchange, 200, "{\"ok\":true}");
+                } else methodNotAllowed(exchange);
+            } else sendJson(exchange, 404, error("Endpoint tidak ditemukan."));
+        } catch (ConnectionRegistry.UnknownConnectionException missing) { sendJson(exchange, 404, error("Group atau koneksi tidak ditemukan.")); }
+    }
+
+    private void groupMembership(HttpExchange exchange, ConnectionRegistry connections) throws IOException {
+        if (!exchange.getRequestMethod().equals("PUT")) { methodNotAllowed(exchange); return; }
+        var body = groupBody(exchange, java.util.Set.of("connectionId", "groupId"));
+        String connectionId = StrictJson.string(body, "connectionId", 100);
+        String groupId = body.get("groupId").isJsonNull() ? null : StrictJson.string(body, "groupId", 100);
+        ActivityAudit.connection(exchange, connectionId);
+        try { connections.assignGroup(connectionId, groupId); sendJson(exchange, 200, "{\"ok\":true}"); }
+        catch (ConnectionRegistry.UnknownConnectionException missing) { sendJson(exchange, 404, error("Group atau koneksi tidak ditemukan.")); }
+    }
+
+    private com.google.gson.JsonObject groupBody(HttpExchange exchange, java.util.Set<String> fields) throws IOException {
+        String type = exchange.getRequestHeaders().getFirst("Content-Type");
+        if (type == null || !type.split(";", 2)[0].trim().equalsIgnoreCase("application/json")) throw new IllegalArgumentException();
+        var body = StrictJson.object(readBody(exchange));
+        if (!body.keySet().equals(fields)) throw new IllegalArgumentException();
+        return body;
     }
 
     private void query(HttpExchange exchange, ConnectionRegistry connections) throws IOException {

@@ -79,6 +79,9 @@ public final class ConnectionStore {
                     }
                     if (!hasOwner) statement.executeUpdate("ALTER TABLE connections ADD COLUMN owner_id TEXT");
                     statement.executeUpdate("CREATE INDEX IF NOT EXISTS connections_owner ON connections(owner_id)");
+                    statement.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS connections_owner_id ON connections(owner_id,id)");
+                    statement.executeUpdate("CREATE TABLE IF NOT EXISTS connection_groups (owner_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, PRIMARY KEY(owner_id,id), UNIQUE(owner_id,name_key))");
+                    statement.executeUpdate("CREATE TABLE IF NOT EXISTS connection_group_memberships (owner_id TEXT NOT NULL, connection_id TEXT NOT NULL, group_id TEXT NOT NULL, PRIMARY KEY(owner_id,connection_id), FOREIGN KEY(owner_id,connection_id) REFERENCES connections(owner_id,id) ON DELETE CASCADE, FOREIGN KEY(owner_id,group_id) REFERENCES connection_groups(owner_id,id) ON DELETE CASCADE)");
                     statement.executeUpdate("PRAGMA user_version=2");
                 }
             } catch (Exception error) { throw new StoreException(); }
@@ -125,6 +128,113 @@ public final class ConnectionStore {
         } catch (Exception error) { throw new StoreException(); }
     }
 
+    public record GroupSnapshot(java.util.List<ConnectionGroup> groups, Map<String, String> memberships) {
+        public GroupSnapshot { groups = java.util.List.copyOf(groups); memberships = Map.copyOf(memberships); }
+        public String toJson() {
+            return "{\"groups\":[" + groups.stream().map(ConnectionGroup::toJson).collect(java.util.stream.Collectors.joining(","))
+                    + "],\"memberships\":[" + memberships.entrySet().stream().sorted(Map.Entry.comparingByKey()).map(entry ->
+                    "{\"connectionId\":" + JsonUtil.quote(entry.getKey()) + ",\"groupId\":" + JsonUtil.quote(entry.getValue()) + "}")
+                    .collect(java.util.stream.Collectors.joining(",")) + "]}";
+        }
+    }
+
+    public GroupSnapshot groups() {
+        return groupTransaction(connection -> {
+            var groups = new java.util.ArrayList<ConnectionGroup>();
+            var members = new LinkedHashMap<String, String>();
+            try (var sql = connection.prepareStatement("SELECT id,name FROM connection_groups WHERE owner_id=? ORDER BY name_key,id")) {
+                sql.setString(1, ownerId);
+                try (var rows = sql.executeQuery()) { while (rows.next()) groups.add(new ConnectionGroup(rows.getString(1), rows.getString(2))); }
+            }
+            try (var sql = connection.prepareStatement("SELECT m.connection_id,m.group_id FROM connection_group_memberships m JOIN connections c ON c.owner_id=m.owner_id AND c.id=m.connection_id JOIN connection_groups g ON g.owner_id=m.owner_id AND g.id=m.group_id WHERE m.owner_id=?")) {
+                sql.setString(1, ownerId);
+                try (var rows = sql.executeQuery()) { while (rows.next()) members.put(rows.getString(1), rows.getString(2)); }
+            }
+            return new GroupSnapshot(groups, members);
+        });
+    }
+
+    public ConnectionGroup createGroup(String name) {
+        ConnectionGroup group = new ConnectionGroup(java.util.UUID.randomUUID().toString(), name);
+        return groupTransaction(connection -> {
+            try (var sql = connection.prepareStatement("SELECT count(*) FROM connection_groups WHERE owner_id=?")) {
+                sql.setString(1, ownerId);
+                try (var rows = sql.executeQuery()) { if (rows.next() && rows.getInt(1) >= 50) throw new IllegalArgumentException("Maksimal 50 group."); }
+            }
+            uniqueGroupName(connection, group.name(), null);
+            try (var sql = connection.prepareStatement("INSERT INTO connection_groups(owner_id,id,name,name_key) VALUES(?,?,?,?)")) {
+                sql.setString(1, ownerId); sql.setString(2, group.id()); sql.setString(3, group.name()); sql.setString(4, ConnectionGroup.nameKey(group.name())); sql.executeUpdate();
+            }
+            return group;
+        });
+    }
+
+    public ConnectionGroup renameGroup(String id, String name) {
+        ConnectionGroup group = new ConnectionGroup(id, name);
+        return groupTransaction(connection -> {
+            requireGroupTarget(connection, "connection_groups", id);
+            uniqueGroupName(connection, group.name(), id);
+            try (var sql = connection.prepareStatement("UPDATE connection_groups SET name=?,name_key=? WHERE owner_id=? AND id=?")) {
+                sql.setString(1, group.name()); sql.setString(2, ConnectionGroup.nameKey(group.name())); sql.setString(3, ownerId); sql.setString(4, id); sql.executeUpdate();
+            }
+            return group;
+        });
+    }
+
+    public void deleteGroup(String id) {
+        ConnectionGroup.validId(id);
+        groupTransaction(connection -> {
+            requireGroupTarget(connection, "connection_groups", id);
+            try (var sql = connection.prepareStatement("DELETE FROM connection_groups WHERE owner_id=? AND id=?")) {
+                sql.setString(1, ownerId); sql.setString(2, id); sql.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    public void assignGroup(String connectionId, String groupId) {
+        ConnectionGroup.validId(connectionId);
+        if (groupId != null) ConnectionGroup.validId(groupId);
+        groupTransaction(connection -> {
+            requireGroupTarget(connection, "connections", connectionId);
+            if (groupId != null) requireGroupTarget(connection, "connection_groups", groupId);
+            try (var sql = connection.prepareStatement("DELETE FROM connection_group_memberships WHERE owner_id=? AND connection_id=?")) {
+                sql.setString(1, ownerId); sql.setString(2, connectionId); sql.executeUpdate();
+            }
+            if (groupId != null) try (var sql = connection.prepareStatement("INSERT INTO connection_group_memberships(owner_id,connection_id,group_id) VALUES(?,?,?)")) {
+                sql.setString(1, ownerId); sql.setString(2, connectionId); sql.setString(3, groupId); sql.executeUpdate();
+            }
+            return null;
+        });
+    }
+
+    private void requireGroupTarget(Connection connection, String table, String id) throws Exception {
+        // Table comes only from the two literal callers above, never request data.
+        try (var sql = connection.prepareStatement("SELECT 1 FROM " + table + " WHERE owner_id=? AND id=?")) {
+            sql.setString(1, ownerId); sql.setString(2, id);
+            try (var rows = sql.executeQuery()) { if (!rows.next()) throw new ConnectionRegistry.UnknownConnectionException(); }
+        }
+    }
+
+    private void uniqueGroupName(Connection connection, String name, String exceptId) throws Exception {
+        try (var sql = connection.prepareStatement("SELECT id FROM connection_groups WHERE owner_id=? AND name_key=?")) {
+            sql.setString(1, ownerId); sql.setString(2, ConnectionGroup.nameKey(name));
+            try (var rows = sql.executeQuery()) {
+                if (rows.next() && !rows.getString(1).equals(exceptId)) throw new IllegalArgumentException("Nama group sudah digunakan.");
+            }
+        }
+    }
+
+    @FunctionalInterface private interface GroupWork<T> { T run(Connection connection) throws Exception; }
+    private <T> T groupTransaction(GroupWork<T> work) {
+        try (Connection connection = open(); var transaction = connection.createStatement()) {
+            transaction.execute("BEGIN IMMEDIATE");
+            try { T result = work.run(connection); transaction.execute("COMMIT"); return result; }
+            catch (Exception failure) { transaction.execute("ROLLBACK"); throw failure; }
+        } catch (ConnectionRegistry.UnknownConnectionException | IllegalArgumentException expected) { throw expected; }
+        catch (Exception failure) { throw new StoreException(); }
+    }
+
     /** Trusted startup migration only. Old ciphertext uses connection-ID AAD. */
     public static void migrateLegacy(Path directory, String targetOwner) {
         GitHubAuth.validId(targetOwner); // Legacy assignment remains a GitHub-only startup operation.
@@ -162,6 +272,7 @@ public final class ConnectionStore {
         Connection connection = DriverManager.getConnection("jdbc:sqlite:" + database, PrivateFiles.sqliteExistingOptions());
         try (var statement = connection.createStatement()) {
             statement.execute("PRAGMA busy_timeout=5000");
+            statement.execute("PRAGMA foreign_keys=ON");
         } catch (Exception error) { connection.close(); throw error; }
         return connection;
     }

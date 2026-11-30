@@ -14,7 +14,7 @@ import java.util.UUID;
 
 /** Operational metadata and submitted query SQL. No connection credentials or results. */
 final class AuditStore {
-    static final Set<String> ACTIONS = Set.of("auth.start", "auth.login", "auth.logout", "connection.list", "connection.save", "connection.test", "connection.connect", "connection.details", "connection.disconnect", "connection.delete", "query.execute", "metadata.databases", "metadata.namespaces", "metadata.tables", "metadata.columns", "result.export_requested", "mcp.connections", "token.create", "token.revoke");
+    static final Set<String> ACTIONS = Set.of("auth.start", "auth.login", "auth.logout", "connection.list", "connection.save", "connection.test", "connection.connect", "connection.details", "connection.disconnect", "connection.delete", "connection.group", "group.list", "group.create", "group.rename", "group.delete", "query.execute", "metadata.databases", "metadata.namespaces", "metadata.tables", "metadata.columns", "result.export_requested", "mcp.connections", "token.create", "token.revoke");
     private static final Set<String> MCP_ACTIONS = Set.of("mcp.connections", "query.execute", "metadata.databases", "metadata.namespaces", "metadata.tables", "metadata.columns");
     static final Set<String> OPERATIONS = Set.of("SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "CREATE", "INSERT", "UPDATE", "DELETE", "MERGE", "ALTER", "DROP", "TRUNCATE");
     private static final Set<String> OUTCOMES = Set.of("pending", "success", "failure", "denied");
