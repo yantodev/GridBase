@@ -292,10 +292,11 @@ body.is-resizing { user-select: none; }
 .data-source + .data-source { margin-top: 8px; }
 .source-row { padding-left: 6px; }
 .source-row.is-selected { background: var(--selection); }
-.source-name svg { color: var(--blue); }
+.source-name svg { color: var(--muted); }
+.source-name.is-connected svg { color: var(--green); }
 .source-row .icon-button { width: 26px; height: 26px; color: var(--muted); }
 .source-row .icon-button svg { width: 14px; height: 14px; }
-.source-caption { margin: 0 10px 3px 32px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; line-height: 1.5; }
+
 .schema-row { padding-left: 24px; }
 .source-objects .table-row { padding-left: 40px; }
 .source-objects .column-row { padding-left: 78px; }

@@ -705,12 +705,12 @@ function renderExplorer() {
       const section = element('section','data-source'), row = element('div','object-row source-row' + (source.id===state.selectedConnectionId?' is-selected':''));
       section.setAttribute('aria-label',source.name + ' · ' + typeLabel(source.type));
       const expand = button('','disclosure',()=>selectSource(source)); expand.append(icon('chevron')); expand.setAttribute('aria-expanded',String(source.expanded)); expand.setAttribute('aria-label','Expand ' + source.name); expand.dataset.focus = 'source-expand:' + source.id;
-      const name = button('','object-name source-name',()=>selectSource(source)); name.append(icon('database'),element('span','',source.name)); name.title=source.name+' · '+typeLabel(source.type)+(source.connected?'':' · Reconnect'); name.dataset.focus='source:'+source.id;
+      const name = button('','object-name source-name'+(source.connected?' is-connected':''),()=>selectSource(source)); name.append(icon('database'),element('span','',source.name)); name.title=source.name+' · '+typeLabel(source.type)+(source.connected?' · Connected':' · Disconnected · Reconnect'); name.setAttribute('aria-label',name.title); name.dataset.focus='source:'+source.id;
       const consoleButton=button('','icon-button',()=>{state.selectedConnectionId=source.id;addConsole('',undefined,undefined,source.id);});consoleButton.append(icon('code'));consoleButton.title='New SQL console for '+source.name;consoleButton.setAttribute('aria-label',consoleButton.title);consoleButton.disabled=!source.connected;consoleButton.dataset.focus='source-console:'+source.id;
       const settings=button('','icon-button',()=>openConnectionManager(source));settings.append(icon('settings'));settings.title='Edit '+source.name;settings.setAttribute('aria-label',settings.title);settings.dataset.focus='source-edit:'+source.id;
       const move=button('','icon-button',()=>openMoveGroup(source));move.append(icon('folder'));move.title='Move '+source.name+' to group';move.setAttribute('aria-label',move.title);move.dataset.focus='source-move:'+source.id;move.disabled=state.groupPending || !state.groupsLoaded || !source.serverSaved;
       row.append(expand,name,consoleButton,settings,move); section.append(row);
-      section.append(element('p','source-caption',typeLabel(source.type)+' · '+(source.connected?'Configured':'Disconnected · reconnect')));
+
       if (source.expanded && source.connected) {
         if (source.metadataLoading) section.append(metadataNote('Loading schemas…'));
         else if (source.metadataError) section.append(metadataNote(source.metadataError,true),button('Retry schemas','text-button',()=>refreshMetadata(source.id)));

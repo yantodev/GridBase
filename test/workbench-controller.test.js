@@ -99,6 +99,30 @@ function setup({configured=true,offline=false,storage=new Map(),connections,grou
 const flush=async()=>{for(let i=0;i<4;i++)await new Promise(setImmediate);};
 function groupSection(app,id) { return app.get('schema-list').querySelectorAll('section').find(n=>n.dataset.groupId===id); }
 function labelled(root,label) { return root.querySelectorAll('button').find(n=>n.getAttribute('aria-label')===label); }
+function sourceName(app,id) { return app.get('schema-list').querySelectorAll('button').find(n=>n.dataset.focus==='source:'+id); }
+test('sidebar omits connection captions and exposes each source status without relying on color',async()=>{
+  const app=setup({connections:[{id:'pg',name:'Orders',type:'postgresql'},{id:'my',name:'Reports',type:'mysql',connected:false},{id:'hive',name:'Warehouse',type:'hive'}]});await flush();
+  assert.equal(app.get('schema-list').querySelectorAll('*').some(n=>n.className==='source-caption'),false);
+  for(const [id,type,connected] of [['pg','PostgreSQL',true],['my','MySQL',false],['hive','Spark Thrift / Hive',true]]) {
+    const name=sourceName(app,id);assert.equal(name.className.split(' ').includes('is-connected'),connected);
+    assert.match(name.title,new RegExp(type.replaceAll('/','\\/')+' · '+(connected?'Connected':'Disconnected')));
+    assert.equal(name.getAttribute('aria-label'),name.title);
+    assert.equal(name.children.filter(n=>n.tagName==='svg').length,1);
+  }
+});
+test('sidebar connected indicator waits for Connect success and resets after disconnect',async()=>{
+  const app=setup({connections:[{id:'pg',name:'Orders',type:'postgresql',connected:false}]});await flush();
+  const connected=()=>sourceName(app,'pg').className.split(' ').includes('is-connected');
+  assert.equal(connected(),false);
+  await app.context.openConnectionManager(app.read("state.connections.get('pg')"));
+  await app.context.requestConnection('/api/connections/test');assert.equal(connected(),false,'Test alone does not connect the saved profile');
+  await app.context.requestConnection('/api/connections');assert.equal(connected(),false,'Save alone is not Connect');
+  await app.context.openConnectionManager(app.read("state.connections.get('pg')"));
+  let finish;app.setConnect(new Promise(resolve=>{finish=resolve;}));const pending=app.context.requestConnection('/api/connections/connect');
+  assert.equal(connected(),false,'Pending connection must not appear connected');finish();await pending;
+  assert.equal(connected(),true);assert.match(sourceName(app,'pg').getAttribute('aria-label'),/Connected/);
+  await app.context.disconnectConnection('pg');assert.equal(connected(),false);assert.match(sourceName(app,'pg').getAttribute('aria-label'),/Disconnected/);
+});
 test('server groups render empty folders, safe labels and account-scoped expansion',async()=>{
   const storage=new Map(),html='<img src=x onerror=alert(1)>';
   const app=setup({storage,groups:[{id:'dev',name:'Dev'},{id:'prod',name:html}],memberships:[{connectionId:'default',groupId:'dev'}]});await flush();
